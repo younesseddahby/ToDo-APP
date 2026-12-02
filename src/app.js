@@ -547,6 +547,10 @@ function fmtMinutes(mins) {
   if (language === "fr") return m === 0 ? `${h} h` : `${h} h ${m}`;
   return m === 0 ? `${h}h` : `${h}h ${m}m`;
 }
+// The file name from a path, on Linux/macOS ("/") and Windows ("\").
+function fileName(path) {
+  return String(path || "").split(/[\\/]/).pop() || "";
+}
 // One tag, cleaned up the same way the Rust backend does it: trim,
 // lowercase, drop a leading '#', keep only letters, digits, '-' and
 // '_', at most 30 characters. Returns "" for a tag with nothing left.
@@ -3552,7 +3556,7 @@ async function mockInvoke(cmd, args) {
         category: inp.category.trim() || "Other",
         description: inp.description.trim(),
         attachments: (inp.attachSources || []).map((p) => ({
-          stored_name: p.split("/").pop(), original_name: p.split("/").pop(),
+          stored_name: fileName(p), original_name: fileName(p),
         })),
         reminder: inp.reminder.trim() ? inp.reminder.trim().replace(" ", "T") + ":00" : null,
         reminder_fired: false, recurrence: inp.recurrence, subtasks: [],
@@ -3667,8 +3671,8 @@ async function mockInvoke(cmd, args) {
       return ok("/home/youss/Pictures/note.png");
     case "attach_to_task":
       m.tasks[args.index].attachments.push({
-        stored_name: args.source.split("/").pop(),
-        original_name: args.source.split("/").pop(),
+        stored_name: fileName(args.source),
+        original_name: fileName(args.source),
       });
       return ok(m.tasks);
     case "remove_attachment":
@@ -3822,7 +3826,7 @@ function init() {
     try {
       const path = await invoke("pick_file", {});
       if (!path) return;
-      pendingAttachments.push({ path, name: path.split("/").pop() });
+      pendingAttachments.push({ path, name: fileName(path) });
       renderPendingAttachments();
     } catch (e) { alertError(e); }
   });
@@ -3900,7 +3904,7 @@ function init() {
       note.textContent = trn(count,
         "Imported {n} task from {file}.",
         "Imported {n} tasks from {file}.",
-        { n: count, file: path.split("/").pop() });
+        { n: count, file: fileName(path) });
       render();
     } catch (e) { alertError(e); }
   });
@@ -3938,8 +3942,8 @@ function init() {
         editAttachments = (task.attachments || []).map((a) => ({ ...a }));
       } else {
         editAttachments.push({
-          stored_name: path.split("/").pop(),
-          original_name: path.split("/").pop(),
+          stored_name: fileName(path),
+          original_name: fileName(path),
         });
       }
       renderEditAttachments();

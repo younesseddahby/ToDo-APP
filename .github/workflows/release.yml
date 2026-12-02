@@ -44,6 +44,11 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Cache Rust build
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "src-tauri -> target"
+
       - name: Install Tauri CLI
         run: cargo install tauri-cli --version "^2"
 
@@ -58,5 +63,11 @@ jobs:
           projectPath: src-tauri
           tagName: ${{ github.ref_name }}
           releaseName: "To Do ${{ github.ref_name }}"
+          releaseBody: |
+            Download the installer for your platform:
+
+            - **Windows:** the `.exe` (NSIS) or `.msi` installer
+            - **Linux:** the `.AppImage` or `.deb`
+            - **macOS:** the `.dmg` (unsigned)
           releaseDraft: false
           prerelease: false

@@ -1,11 +1,10 @@
 # To Do
 
-A small desktop to-do app. The data model is Rust; the window is a
-web page (HTML, CSS, JavaScript) shown through Tauri — so the UI is a
-real, designed interface instead of a drawn one, and the app stays
-small and fast. Linux only, by choice — the code itself is
-cross-platform, so a Windows or macOS build is one `cargo tauri
-build` away on those machines.
+A small desktop to-do app for Linux, Windows and macOS. The data model
+is Rust; the window is a web page (HTML, CSS, JavaScript) shown through
+Tauri — so the UI is a real, designed interface instead of a drawn one,
+and the app stays small and fast. Installers for all three platforms are
+built by GitHub Actions when a version tag is pushed.
 
 ![Today view](docs/screenshots/today.png)
 ![Kanban board](docs/screenshots/board.png)
@@ -169,13 +168,21 @@ interface does not change how a task is parsed.
 Tasks are saved as JSON on every change, so they survive closing the app:
 
 ```
+# Linux
 ~/.local/share/todo-app/tasks.json
+
+# Windows
+%APPDATA%\todo-app\tasks.json
 ```
 
-Attachments are copied into:
+Attachments are copied into the same folder:
 
 ```
+# Linux
 ~/.local/share/todo-app/attachments/
+
+# Windows
+%APPDATA%\todo-app\attachments\
 ```
 
 Templates live in `templates.json` in the same folder. If the tasks
@@ -199,7 +206,7 @@ reminder, no repeat, no sub-tasks, no tags, no estimate.
   `tauri.conf.json` is the app config, `capabilities/default.json`
   the permissions.
 
-## Run it
+## Run it on Linux
 
 Install Rust with rustup if you haven't yet, then the system
 libraries Tauri needs and the Tauri CLI:
@@ -229,7 +236,7 @@ The data model on its own (no window) has tests:
 cd src-tauri && cargo test
 ```
 
-## Install it
+## Install it on Linux
 
 Build the release bundle and put the binary somewhere on your PATH.
 The app icons are generated from the logo SVG first (the PNGs are
@@ -249,6 +256,78 @@ cp packaging/todo-app.svg ~/.local/share/icons/hicolor/scalable/apps/todo-app.sv
 ```
 
 The launcher runs the binary from `~/.local/bin/todo-app`, so it works whatever your username is.
+
+## Install it on Windows
+
+### Option A — download a ready installer
+
+The release workflow attaches Windows installers to each version tag.
+Once a tag has been pushed, open the repository's **Releases** page and
+download either:
+
+- `To Do_<version>_x64-setup.exe` — the NSIS installer (recommended), or
+- `To Do_<version>_x64_en-US.msi` — the MSI installer.
+
+Run it. The build is not code-signed, so Windows SmartScreen may warn:
+choose **More info → Run anyway**. The installer creates a Start-menu
+shortcut.
+
+### Option B — build the installer on your PC
+
+You need Windows 10/11 (64-bit), the Rust MSVC toolchain, Visual Studio
+Build Tools with the **Desktop development with C++** workload, and
+WebView2 (already included in Windows 11; the installer can bootstrap it
+on Windows 10). With `winget`, in an Administrator PowerShell:
+
+```powershell
+winget install --id Microsoft.VisualStudio.2022.BuildTools -e --override "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
+winget install --id Rustlang.Rustup -e
+rustup default stable-msvc
+cargo install tauri-cli --version "^2"
+```
+
+Open a new PowerShell window after the installs so the updated `PATH`
+and environment are picked up.
+
+Then, from the repo root:
+
+```powershell
+cargo tauri icon packaging/todo-app.svg
+cargo tauri build --bundles nsis
+```
+
+The installer is written to:
+
+```
+src-tauri\target\release\bundle\nsis\To Do_0.2.0_x64-setup.exe
+```
+
+For an MSI as well:
+
+```powershell
+cargo tauri build --bundles msi
+```
+
+That one lands in `src-tauri\target\release\bundle\msi\`.
+
+### Option C — let GitHub build it
+
+The **Windows installer** workflow (`.github/workflows/windows-build.yml`)
+can be run from the Actions tab. It builds the NSIS `.exe` and uploads it
+as the `todo-app-windows-nsis` artifact, so you do not need a local Rust
+toolchain.
+
+The **Release** workflow (`.github/workflows/release.yml`) runs when a
+version tag is pushed. Bump the version in `src-tauri/tauri.conf.json`
+and `src-tauri/Cargo.toml` first, then tag the same version:
+
+```sh
+git tag v0.2.1
+git push origin v0.2.1
+```
+
+It builds the Linux, Windows and macOS installers and attaches them to
+the GitHub Release.
 
 ## License
 
