@@ -11,12 +11,18 @@ use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 use task::{
-    export_tasks as export_tasks_to_file, load_settings, load_tasks, load_templates,
-    normalize_tags, parse_due_date, parse_reminder, save_settings as save_settings_to_disk,
-    save_tasks, save_templates as save_templates_to_disk, store_attachment, Priority, Recurrence,
-    Settings, Task, Template,
+    export_tasks as export_tasks_to_file, export_tasks_csv as export_tasks_csv_to_file,
+    load_settings, load_tasks, load_templates, load_views, normalize_tags, parse_due_date,
+    parse_reminder, save_settings as save_settings_to_disk, save_tasks,
+    save_templates as save_templates_to_disk, save_views as save_views_to_disk,
+    seconds_today_since, store_attachment, upsert_view, Priority, Recurrence, SavedView, Settings,
+    Task, Template,
 };
-use tauri::State;
+use tauri::menu::{MenuBuilder, MenuItemBuilder};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
+use tauri_plugin_updater::UpdaterExt;
 
 // The tasks, settings and templates, held behind a lock. The web
 // page never touches the files directly — it goes through the
@@ -25,6 +31,7 @@ struct AppState {
     tasks: Vec<Task>,
     settings: Settings,
     templates: Vec<Template>,
+    views: Vec<SavedView>,
 }
 
 type SharedState = Arc<Mutex<AppState>>;
@@ -35,6 +42,7 @@ impl AppState {
             tasks: load_tasks(),
             settings: load_settings(),
             templates: load_templates(),
+            views: load_views(),
         }
     }
 
@@ -42,8 +50,16 @@ impl AppState {
         save_tasks(&self.tasks);
     }
 
+    fn save_settings(&self) {
+        save_settings_to_disk(&self.settings);
+    }
+
     fn save_templates(&self) {
         save_templates_to_disk(&self.templates);
+    }
+
+    fn save_views(&self) {
+        save_views_to_disk(&self.views);
     }
 }
 
@@ -523,6 +539,203 @@ fn use_template(state: State<'_, SharedState>, name: String) -> Result<Vec<Task>
     Ok(state.tasks.clone())
 }
 
+// Insert a task at a position, for the frontend's Undo: a deleted
+// task comes back where it was. An index past the end clamps to the
+// end, like appending.
+#[tauri::command]
+fn insert_task(
+    state: State<'_, SharedState>,
+    index: usize,
+    task: Task,
+) -> Result<Vec<Task>, String> {
+    if task.title.trim().is_empty() {
+        return Err("Type a task name first.".to_string());
+    }
+    let mut state = state.lock().unwrap();
+    let index = index.min(state.tasks.len());
+    state.tasks.insert(index, task);
+    state.save_tasks();
+    Ok(state.tasks.clone())
+}
+
+// Start the time-tracking timer on a task. Starting a timer that is
+// already running keeps its start time (see Task::start_tracking).
+#[tauri::command]
+fn start_timer(state: State<'_, SharedState>, index: usize) -> Result<StateDto, String> {
+    let mut state = state.lock().unwrap();
+    if index >= state.tasks.len() {
+        return Err("That task is no longer there.".to_string());
+    }
+    let now = task::now();
+    state.tasks[index].start_tracking(now);
+    state.save_tasks();
+    Ok(StateDto {
+        tasks: state.tasks.clone(),
+        settings: state.settings.clone(),
+    })
+}
+
+// Stop the time-tracking timer on a task and add the time to today's
+// total. Only the part of the session that falls on today counts
+// toward today (a timer started yesterday and stopped today banks
+// just today's part). A timer that is not running changes nothing.
+#[tauri::command]
+fn stop_timer(state: State<'_, SharedState>, index: usize) -> Result<StateDto, String> {
+    let mut state = state.lock().unwrap();
+    if index >= state.tasks.len() {
+        return Err("That task is no longer there.".to_string());
+    }
+    let now = task::now();
+    let Some(since) = state.tasks[index].tracking_since else {
+        return Ok(StateDto {
+            tasks: state.tasks.clone(),
+            settings: state.settings.clone(),
+        });
+    };
+    let today = task::today().to_string();
+    if state.settings.tracked_today_date.as_deref() != Some(today.as_str()) {
+        state.settings.tracked_today_seconds = 0;
+        state.settings.tracked_today_date = Some(today);
+    }
+    state.settings.tracked_today_seconds += seconds_today_since(since, now);
+    state.tasks[index].stop_tracking(now);
+    state.save_tasks();
+    state.save_settings();
+    Ok(StateDto {
+        tasks: state.tasks.clone(),
+        settings: state.settings.clone(),
+    })
+}
+
+// Export the task list as CSV (tasks-export.csv), like export_tasks
+// does for JSON. Returns the file path.
+#[tauri::command]
+fn export_tasks_csv(state: State<'_, SharedState>) -> Result<String, String> {
+    let state = state.lock().unwrap();
+    export_tasks_csv_to_file(&state.tasks)
+        .map(|p| p.to_string_lossy().to_string())
+        .ok_or_else(|| "Could not write the export file.".to_string())
+}
+
+// Saved views: named filter states, stored in views.json next to
+// tasks.json. The name is the view's key.
+#[tauri::command]
+fn get_views(state: State<'_, SharedState>) -> Vec<SavedView> {
+    state.lock().unwrap().views.clone()
+}
+
+#[tauri::command]
+fn save_view(state: State<'_, SharedState>, view: SavedView) -> Result<Vec<SavedView>, String> {
+    let mut view = view;
+    // A view needs a name and a view/filter the app knows.
+    view.validate()?;
+    view.name = view.name.trim().to_string();
+    let mut state = state.lock().unwrap();
+    // Same name overwrites the view that is there; a new name
+    // appends it.
+    upsert_view(&mut state.views, view);
+    state.save_views();
+    Ok(state.views.clone())
+}
+
+#[tauri::command]
+fn delete_view(state: State<'_, SharedState>, name: String) -> Vec<SavedView> {
+    let mut state = state.lock().unwrap();
+    state.views.retain(|v| v.name != name);
+    state.save_views();
+    state.views.clone()
+}
+
+// Register the global quick-add shortcut: pressing it shows the main
+// window and tells the page to open the quick-add box. Only the
+// press counts — the release is ignored. An invalid shortcut string
+// is a plain error, never a crash.
+fn register_quick_add_shortcut(app: &AppHandle, shortcut: &str) -> Result<(), String> {
+    let parsed = shortcut
+        .parse::<Shortcut>()
+        .map_err(|e| format!("That shortcut is not valid: {e}"))?;
+    app.global_shortcut()
+        .on_shortcut(parsed, |app, _shortcut, event| {
+            if event.state == ShortcutState::Pressed {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.show();
+                    let _ = window.set_focus();
+                }
+                let _ = app.emit("quick-add", ());
+            }
+        })
+        .map_err(|e| format!("Could not register that shortcut: {e}"))
+}
+
+// Change the global quick-add shortcut: the new one is registered
+// first, so if it fails (invalid, or taken by another app) the old
+// one keeps working. The new shortcut is saved to settings.
+#[tauri::command]
+fn set_quick_add_shortcut(
+    app: AppHandle,
+    state: State<'_, SharedState>,
+    shortcut: String,
+) -> Result<(), String> {
+    let shortcut = shortcut.trim().to_string();
+    let old_shortcut = state.lock().unwrap().settings.quick_add_shortcut.clone();
+    if shortcut != old_shortcut {
+        register_quick_add_shortcut(&app, &shortcut)?;
+        if let Ok(old) = old_shortcut.parse::<Shortcut>() {
+            let _ = app.global_shortcut().unregister(old);
+        }
+    }
+    let mut state = state.lock().unwrap();
+    state.settings.quick_add_shortcut = shortcut;
+    state.save_settings();
+    Ok(())
+}
+
+// What `check_for_updates` returns: whether a newer release exists,
+// and when it does, its version and release notes.
+#[derive(Serialize)]
+struct UpdateCheck {
+    available: bool,
+    version: Option<String>,
+    notes: Option<String>,
+}
+
+// Check the release endpoint for a newer version. Nothing is
+// downloaded or installed here — that is `install_update`.
+#[tauri::command]
+async fn check_for_updates(app: AppHandle) -> Result<UpdateCheck, String> {
+    let updater = app.updater().map_err(|e| e.to_string())?;
+    match updater.check().await.map_err(|e| e.to_string())? {
+        Some(update) => Ok(UpdateCheck {
+            available: true,
+            version: Some(update.version),
+            notes: update.body,
+        }),
+        None => Ok(UpdateCheck {
+            available: false,
+            version: None,
+            notes: None,
+        }),
+    }
+}
+
+// Download and install the newest release, then restart into it.
+// Re-checks first, so calling it when already up to date does
+// nothing. On Windows the app exits as part of the install (the
+// installer's limitation); on macOS/Linux the restart below runs
+// the new version.
+#[tauri::command]
+async fn install_update(app: AppHandle) -> Result<(), String> {
+    let updater = app.updater().map_err(|e| e.to_string())?;
+    if let Some(update) = updater.check().await.map_err(|e| e.to_string())? {
+        update
+            .download_and_install(|_, _| {}, || {})
+            .await
+            .map_err(|e| e.to_string())?;
+        app.restart();
+    }
+    Ok(())
+}
+
 // Reminders only fire while the app is open: a thread checks every 30
 // seconds for tasks whose reminder time has come and shows a desktop
 // notification for each, once.
@@ -531,8 +744,12 @@ fn start_reminder_thread(state: SharedState) {
         std::thread::sleep(std::time::Duration::from_secs(30));
         let now = task::now();
         let mut due: Vec<String> = Vec::new();
+        // Notifications can be switched off: due reminders are still
+        // marked fired (so they do not pile up) but nothing is shown.
+        let notifications_enabled;
         {
             let mut state = state.lock().unwrap();
+            notifications_enabled = state.settings.notifications_enabled;
             for t in state.tasks.iter_mut() {
                 if !t.done && !t.reminder_fired {
                     if let Some(when) = t.reminder {
@@ -547,11 +764,13 @@ fn start_reminder_thread(state: SharedState) {
                 state.save_tasks();
             }
         }
-        for title in due {
-            let _ = notify_rust::Notification::new()
-                .summary("To Do — reminder")
-                .body(&title)
-                .show();
+        if notifications_enabled {
+            for title in due {
+                let _ = notify_rust::Notification::new()
+                    .summary("To Do — reminder")
+                    .body(&title)
+                    .show();
+            }
         }
     });
 }
@@ -560,7 +779,82 @@ fn main() {
     let state: SharedState = Arc::new(Mutex::new(AppState::load()));
     start_reminder_thread(Arc::clone(&state));
     tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .manage(state)
+        .setup(|app| {
+            // System tray: the app keeps running in the tray when the
+            // window is closed (see on_window_event below). No icon
+            // file is referenced — the tray reuses the app icon, and
+            // when there is none (icons are generated on the user's
+            // machine) the tray is skipped instead of crashing.
+            // The built tray icon is kept alive by the app's resource
+            // table, so dropping the local binding here is safe.
+            if let Some(icon) = app.default_window_icon() {
+                let show = MenuItemBuilder::new("Show").id("show").build(app)?;
+                let quit = MenuItemBuilder::new("Quit").id("quit").build(app)?;
+                let menu = MenuBuilder::new(app).items(&[&show, &quit]).build()?;
+                let _tray = TrayIconBuilder::with_id("main-tray")
+                    .icon((*icon).clone())
+                    .tooltip("To Do")
+                    .menu(&menu)
+                    .show_menu_on_left_click(false)
+                    .on_menu_event(|app, event| match event.id().as_ref() {
+                        "show" => {
+                            if let Some(window) = app.get_webview_window("main") {
+                                let _ = window.show();
+                                let _ = window.set_focus();
+                            }
+                        }
+                        "quit" => app.exit(0),
+                        _ => {}
+                    })
+                    .on_tray_icon_event(|tray, event| {
+                        if let TrayIconEvent::Click {
+                            button: MouseButton::Left,
+                            button_state: MouseButtonState::Up,
+                            ..
+                        } = event
+                        {
+                            let app = tray.app_handle();
+                            if let Some(window) = app.get_webview_window("main") {
+                                if window.is_visible().unwrap_or(false) {
+                                    let _ = window.hide();
+                                } else {
+                                    let _ = window.show();
+                                    let _ = window.set_focus();
+                                }
+                            }
+                        }
+                    })
+                    .build(app)?;
+            }
+            // Global quick-add shortcut, from settings. A bad or
+            // taken shortcut must not stop the app starting.
+            let shortcut = app
+                .state::<SharedState>()
+                .lock()
+                .unwrap()
+                .settings
+                .quick_add_shortcut
+                .clone();
+            let _ = register_quick_add_shortcut(app.handle(), &shortcut);
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                let minimize_to_tray = window
+                    .state::<SharedState>()
+                    .lock()
+                    .unwrap()
+                    .settings
+                    .minimize_to_tray;
+                if minimize_to_tray {
+                    let _ = window.hide();
+                    api.prevent_close();
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             get_state,
             get_data_paths,
@@ -585,7 +879,17 @@ fn main() {
             get_templates,
             save_template,
             delete_template,
-            use_template
+            use_template,
+            insert_task,
+            start_timer,
+            stop_timer,
+            export_tasks_csv,
+            get_views,
+            save_view,
+            delete_view,
+            set_quick_add_shortcut,
+            check_for_updates,
+            install_update
         ])
         .run(tauri::generate_context!())
         .expect("error while running the To Do app");

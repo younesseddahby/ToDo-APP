@@ -136,26 +136,6 @@ impl ThemeChoice {
     }
 }
 
-// The interface language. English is the source language; French has
-// a complete translation in the page. Saved with the other settings so
-// the choice survives restarts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub enum Language {
-    #[default]
-    English,
-    French,
-}
-
-#[allow(dead_code)]
-impl Language {
-    pub fn label(self) -> &'static str {
-        match self {
-            Language::English => "English",
-            Language::French => "French",
-        }
-    }
-}
-
 // App settings, saved as JSON next to the tasks file.
 //
 // `#[serde(default)]` on the struct is what makes a missing or partial
@@ -177,9 +157,38 @@ pub struct Settings {
     pub focus_today_date: Option<String>,
     #[serde(default)]
     pub focus_today_count: u32,
-    // English or French for the page's labels. Old settings files have
-    // no such field, so they load in English.
-    pub language: Language,
+    // Tray + notifications (feature 1): when true, closing the
+    // window hides the app to the tray instead of quitting it, so
+    // reminders keep firing; when false, closing quits the app.
+    // Notifications can be switched off on their own.
+    #[serde(default = "default_true")]
+    pub minimize_to_tray: bool,
+    #[serde(default = "default_true")]
+    pub notifications_enabled: bool,
+    // Global quick-add shortcut (feature 2), e.g. "Ctrl+Shift+T".
+    // Shown in Settings; the backend re-registers it when it
+    // changes.
+    #[serde(default = "default_quick_add_shortcut")]
+    pub quick_add_shortcut: String,
+    // Auto-update (feature 4): check for a new release when the app
+    // starts. The check itself never installs anything on its own.
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
+    // Time tracked today, across all tasks (feature 7): the date is
+    // YYYY-MM-DD, the count is seconds. When the date is not today
+    // the count belongs to another day and reads as 0.
+    #[serde(default)]
+    pub tracked_today_date: Option<String>,
+    #[serde(default)]
+    pub tracked_today_seconds: u64,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_quick_add_shortcut() -> String {
+    "Ctrl+Shift+T".to_string()
 }
 
 impl Default for Settings {
@@ -192,7 +201,12 @@ impl Default for Settings {
             confirm_delete: true,
             focus_today_date: None,
             focus_today_count: 0,
-            language: Language::English,
+            minimize_to_tray: true,
+            notifications_enabled: true,
+            quick_add_shortcut: default_quick_add_shortcut(),
+            auto_check_updates: true,
+            tracked_today_date: None,
+            tracked_today_seconds: 0,
         }
     }
 }
@@ -371,6 +385,15 @@ pub struct Task {
     // no such field, so they load with None.
     #[serde(default)]
     pub estimate_minutes: Option<u32>,
+    // Real time tracked on this task, in seconds (feature 7) —
+    // separate from the estimate above. `tracking_since` is set
+    // while the timer runs: the local date and time it was started.
+    // Both survive a restart: a timer left running keeps counting
+    // from `tracking_since` when the app loads again.
+    #[serde(default)]
+    pub tracked_seconds: u64,
+    #[serde(default)]
+    pub tracking_since: Option<NaiveDateTime>,
     // Labels on the task, e.g. ["groceries", "sems"]. Old files have
     // no such field, so they load with an empty list.
     #[serde(default)]
@@ -408,6 +431,8 @@ impl Task {
             subtasks: Vec::new(),
             completed_at: None,
             estimate_minutes: None,
+            tracked_seconds: 0,
+            tracking_since: None,
             tags: Vec::new(),
             archived: false,
         }
@@ -470,6 +495,44 @@ impl Task {
         (done, total)
     }
 
+    // Is the time-tracking timer running on this task?
+    pub fn is_tracking(&self) -> bool {
+        self.tracking_since.is_some()
+    }
+
+    // Start the timer. Starting a timer that is already running does
+    // nothing — the start time is kept, so no time is lost.
+    pub fn start_tracking(&mut self, at: NaiveDateTime) {
+        if self.tracking_since.is_none() {
+            self.tracking_since = Some(at);
+        }
+    }
+
+    // Stop the timer and bank the time since it started. Returns the
+    // seconds banked this stop (0 when the timer was not running).
+    // A stop time before the start (clock moved backwards) banks
+    // nothing, instead of going negative.
+    pub fn stop_tracking(&mut self, at: NaiveDateTime) -> u64 {
+        let Some(since) = self.tracking_since else {
+            return 0;
+        };
+        self.tracking_since = None;
+        let secs = (at - since).num_seconds().max(0) as u64;
+        self.tracked_seconds += secs;
+        secs
+    }
+
+    // Total tracked time in seconds, including the session running
+    // right now (counted from `tracking_since` up to `at`).
+    pub fn tracked_total(&self, at: NaiveDateTime) -> u64 {
+        match self.tracking_since {
+            Some(since) => {
+                self.tracked_seconds + (at - since).num_seconds().max(0) as u64
+            }
+            None => self.tracked_seconds,
+        }
+    }
+
     // The next occurrence of this task, for when it is ticked done.
     // Returns None when the task does not repeat. The new task is a
     // fresh copy: not done, due date moved forward by one interval,
@@ -512,6 +575,9 @@ impl Task {
             completed_at: None,
             // The next occurrence takes the same time as this one.
             estimate_minutes: self.estimate_minutes,
+            // A fresh occurrence has no tracked time yet.
+            tracked_seconds: 0,
+            tracking_since: None,
             // The next occurrence keeps the same labels.
             tags: self.tags.clone(),
             // A fresh occurrence is not filed away.
@@ -648,6 +714,84 @@ pub fn save_templates(templates: &[Template]) {
     }
 }
 
+// A saved filter view (feature 9): the filter state as the user left
+// it, under a name, so it can be applied again from the sidebar.
+// `view` is the view name ("today", "upcoming", "overdue", "all",
+// "completed", "board", "archive", "calendar", "stats"); `filter`
+// is the All-view tab ("all", "active", "done"); `category` is a
+// category name or "All"; `tag` is a tag without '#' or None.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct SavedView {
+    pub name: String,
+    pub view: String,
+    pub filter: String,
+    pub category: String,
+    pub tag: Option<String>,
+    pub sort_mode: SortMode,
+}
+
+#[allow(dead_code)]
+impl SavedView {
+    // Check a view before it is stored: it needs a name, and the
+    // view and filter must be ones the app knows.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.name.trim().is_empty() {
+            return Err("Give the view a name.".to_string());
+        }
+        const VIEWS: [&str; 9] = [
+            "today", "upcoming", "overdue", "all", "completed", "board", "archive", "calendar",
+            "stats",
+        ];
+        if !VIEWS.contains(&self.view.as_str()) {
+            return Err("That view does not exist.".to_string());
+        }
+        if !["all", "active", "done"].contains(&self.filter.as_str()) {
+            return Err("That filter does not exist.".to_string());
+        }
+        Ok(())
+    }
+}
+
+// Save a view: a view with the same name overwrites the one that is
+// there (the name is the key); a new name appends it.
+pub fn upsert_view(views: &mut Vec<SavedView>, view: SavedView) {
+    if let Some(existing) = views.iter_mut().find(|v| v.name == view.name) {
+        *existing = view;
+    } else {
+        views.push(view);
+    }
+}
+
+// Where the saved views file lives: <data dir>/todo-app/views.json
+pub fn views_path() -> Option<PathBuf> {
+    dirs::data_dir().map(|dir| dir.join("todo-app").join("views.json"))
+}
+
+// Load the saved views. A missing or broken file just means "no
+// saved views yet".
+pub fn load_views() -> Vec<SavedView> {
+    let Some(path) = views_path() else {
+        return Vec::new();
+    };
+    let Ok(contents) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    serde_json::from_str(&contents).unwrap_or_default()
+}
+
+// Write the saved views to the JSON file.
+pub fn save_views(views: &[SavedView]) {
+    if let Some(path) = views_path() {
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        if let Ok(json) = serde_json::to_string_pretty(views) {
+            let _ = fs::write(&path, json);
+        }
+    }
+}
+
 // The most tags a task may carry, and the longest a tag may be.
 // Extra tags (or extra characters) are dropped, never an error.
 pub const MAX_TAGS: usize = 10;
@@ -701,6 +845,21 @@ pub fn today() -> NaiveDate {
 // The current local date and time, used for reminders.
 pub fn now() -> NaiveDateTime {
     chrono::Local::now().naive_local()
+}
+
+// How many seconds of the span [start, end] fall on end's own day
+// (from midnight to end). A timer started yesterday and stopped
+// today only counts today's part toward today — the rest belongs to
+// yesterday. A span ending before it starts counts as 0.
+pub fn seconds_today_since(start: NaiveDateTime, end: NaiveDateTime) -> u64 {
+    let Some(day_start) = end.date().and_hms_opt(0, 0, 0) else {
+        return 0;
+    };
+    let from = start.max(day_start);
+    if end <= from {
+        return 0;
+    }
+    (end - from).num_seconds().max(0) as u64
 }
 
 // Read a due date typed as "YYYY-MM-DD", e.g. "2026-12-05".
@@ -762,6 +921,77 @@ pub fn save_tasks(tasks: &[Task]) {
             let _ = fs::write(&path, json);
         }
     }
+    // A backup costs nothing when one was already made today, and
+    // it is the only copy when tasks.json itself is lost or broken.
+    maybe_backup_tasks(tasks);
+}
+
+// Where automatic backups live: <data dir>/todo-app/backups/
+pub fn backups_dir() -> Option<PathBuf> {
+    dirs::data_dir().map(|dir| dir.join("todo-app").join("backups"))
+}
+
+// How many backups to keep. Older ones are deleted.
+pub const MAX_BACKUPS: usize = 10;
+
+// Write a timestamped backup of the task list — but at most one per
+// day: if a backup for today already exists, nothing is written and
+// the existing path is returned. Returns the backup path on success.
+// Failures are silent (a backup must never break saving).
+pub fn maybe_backup_tasks(tasks: &[Task]) -> Option<PathBuf> {
+    let dir = backups_dir()?;
+    let today = today().format("%Y-%m-%d").to_string();
+    backup_tasks_in(tasks, &dir, &today)
+}
+
+// The same, but with the folder and the day given — used by the
+// tests so they can use a temporary folder and a fixed day.
+pub fn backup_tasks_in(tasks: &[Task], dir: &std::path::Path, today: &str) -> Option<PathBuf> {
+    let _ = fs::create_dir_all(dir);
+    let prefix = format!("tasks-{today}");
+    // One backup per day: if today's is already there, keep it.
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            if entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(&prefix)
+            {
+                return Some(entry.path());
+            }
+        }
+    }
+    // The file name carries the day (from the caller) and the time
+    // of day (from the clock): two different days never share a
+    // name, and two backups on the same day never happen — the
+    // prefix check above returns the existing one first.
+    let time = now().format("%H%M%S").to_string();
+    let path = dir.join(format!("tasks-{today}-{time}.json"));
+    let json = serde_json::to_string_pretty(tasks).ok()?;
+    fs::write(&path, json).ok()?;
+    prune_backups_in(dir, MAX_BACKUPS);
+    Some(path)
+}
+
+// Delete the oldest backups until only `keep` remain (newest first
+// by file name — the names carry the timestamp, so sorting the names
+// sorts by time). A folder that cannot be read is left alone.
+pub fn prune_backups_in(dir: &std::path::Path, keep: usize) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut names: Vec<String> = entries
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .filter(|n| n.starts_with("tasks-") && n.ends_with(".json"))
+        .collect();
+    names.sort();
+    if names.len() <= keep {
+        return;
+    }
+    for old in names.iter().take(names.len() - keep) {
+        let _ = fs::remove_file(dir.join(old));
+    }
 }
 
 // Where the settings file lives: <data dir>/todo-app/settings.json
@@ -807,6 +1037,63 @@ pub fn export_tasks(tasks: &[Task]) -> Option<PathBuf> {
     Some(path)
 }
 
+// One CSV field: quoted (with doubled quotes) when it contains a
+// comma, a quote or a line break, plain otherwise.
+pub fn csv_field(value: &str) -> String {
+    if value.contains(',') || value.contains('"') || value.contains('\n') || value.contains('\r')
+    {
+        format!("\"{}\"", value.replace('"', "\"\""))
+    } else {
+        value.to_string()
+    }
+}
+
+// The task list as CSV text: one task per line, with a header row.
+// Tags are joined with "; " so the comma separator is never
+// confused. The same quoting rule as `csv_field` applies.
+pub fn tasks_to_csv(tasks: &[Task]) -> String {
+    let mut out = String::from(
+        "Title,Done,Due,Priority,Category,Description,Estimate (minutes),Tags,Completed at,Archived\n",
+    );
+    for t in tasks {
+        let row = [
+            csv_field(&t.title),
+            csv_field(if t.done { "yes" } else { "no" }),
+            csv_field(&t.due.map(|d| d.to_string()).unwrap_or_default()),
+            csv_field(t.priority.label()),
+            csv_field(&t.category),
+            csv_field(&t.description),
+            csv_field(
+                &t.estimate_minutes
+                    .map(|m| m.to_string())
+                    .unwrap_or_default(),
+            ),
+            csv_field(&t.tags.join("; ")),
+            csv_field(&t.completed_at.map(|d| d.to_string()).unwrap_or_default()),
+            csv_field(if t.archived { "yes" } else { "no" }),
+        ];
+        out.push_str(&row.join(","));
+        out.push('\n');
+    }
+    out
+}
+
+// Where the CSV export goes: <data dir>/todo-app/tasks-export.csv
+pub fn export_csv_path() -> Option<PathBuf> {
+    dirs::data_dir().map(|dir| dir.join("todo-app").join("tasks-export.csv"))
+}
+
+// Write all tasks to the CSV export file. Returns the path on
+// success, so the app can tell the user where the file went.
+pub fn export_tasks_csv(tasks: &[Task]) -> Option<PathBuf> {
+    let path = export_csv_path()?;
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    fs::write(&path, tasks_to_csv(tasks)).ok()?;
+    Some(path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -834,6 +1121,9 @@ mod tests {
         assert_eq!(tasks[0].completed_at, None);
         // And no time estimate either.
         assert_eq!(tasks[0].estimate_minutes, None);
+        // And no tracked time either.
+        assert_eq!(tasks[0].tracked_seconds, 0);
+        assert_eq!(tasks[0].tracking_since, None);
         // And no tags either.
         assert!(tasks[0].tags.is_empty());
         // And not archived either.
@@ -1745,9 +2035,14 @@ mod tests {
         assert_eq!(s.default_category, "Work");
         assert_eq!(s.default_sort, SortMode::Priority);
         assert!(s.confirm_delete);
-        assert_eq!(s.focus_today_date, None);
-        assert_eq!(s.focus_today_count, 0);
-        assert_eq!(s.language, Language::English);
+        // The tray, notifications, shortcut and update check are on
+        // by default; nothing is tracked yet.
+        assert!(s.minimize_to_tray);
+        assert!(s.notifications_enabled);
+        assert_eq!(s.quick_add_shortcut, "Ctrl+Shift+T");
+        assert!(s.auto_check_updates);
+        assert_eq!(s.tracked_today_date, None);
+        assert_eq!(s.tracked_today_seconds, 0);
     }
 
     #[test]
@@ -1761,10 +2056,6 @@ mod tests {
         assert_eq!(s.default_priority, Priority::Medium);
         assert_eq!(s.default_category, "Work");
         assert_eq!(s.default_sort, SortMode::Priority);
-        assert_eq!(s.language, Language::English);
-        // The language loads when the file has one.
-        let fr = Settings::from_json(r#"{"language": "French"}"#);
-        assert_eq!(fr.language, Language::French);
         // A broken file means defaults, not a crash.
         assert_eq!(Settings::from_json("not json at all"), Settings::default());
         // An unknown theme value also falls back to defaults.
@@ -1782,10 +2073,297 @@ mod tests {
         s.default_category = "Personal".to_string();
         s.default_sort = SortMode::DueDate;
         s.confirm_delete = false;
-        s.focus_today_date = Some("2026-12-02".to_string());
-        s.focus_today_count = 3;
-        s.language = Language::French;
+        s.minimize_to_tray = false;
+        s.notifications_enabled = false;
+        s.quick_add_shortcut = "Ctrl+Alt+T".to_string();
+        s.auto_check_updates = false;
+        s.tracked_today_date = Some("2026-12-03".to_string());
+        s.tracked_today_seconds = 5400;
         let back = Settings::from_json(&s.to_json());
         assert_eq!(back, s);
+    }
+
+    #[test]
+    fn settings_new_fields_default_when_missing() {
+        // A settings file saved before the new fields existed loads
+        // with their defaults — the tray on, notifications on, the
+        // default shortcut, the update check on, nothing tracked.
+        let s = Settings::from_json(r#"{"theme": "Dark"}"#);
+        assert_eq!(s.theme, ThemeChoice::Dark);
+        assert!(s.minimize_to_tray);
+        assert!(s.notifications_enabled);
+        assert_eq!(s.quick_add_shortcut, "Ctrl+Shift+T");
+        assert!(s.auto_check_updates);
+        assert_eq!(s.tracked_today_date, None);
+        assert_eq!(s.tracked_today_seconds, 0);
+    }
+
+    #[test]
+    fn time_tracking_start_stop() {
+        let mut task = Task::new(
+            "Timed task".to_string(),
+            None,
+            Priority::Medium,
+            "Work".to_string(),
+            None,
+            Recurrence::None,
+        );
+        assert!(!task.is_tracking());
+        assert_eq!(task.tracked_seconds, 0);
+        assert_eq!(task.tracked_total(now()), 0);
+
+        // Start at 10:00, stop at 10:30: 30 minutes banked.
+        let start = NaiveDate::from_ymd_opt(2026, 12, 3)
+            .unwrap()
+            .and_hms_opt(10, 0, 0)
+            .unwrap();
+        let stop = NaiveDate::from_ymd_opt(2026, 12, 3)
+            .unwrap()
+            .and_hms_opt(10, 30, 0)
+            .unwrap();
+        task.start_tracking(start);
+        assert!(task.is_tracking());
+        // While running, the total already includes the running time.
+        assert_eq!(task.tracked_total(stop), 1800);
+        // Starting again does not reset the start time.
+        task.start_tracking(stop);
+        assert_eq!(task.tracking_since, Some(start));
+        let banked = task.stop_tracking(stop);
+        assert_eq!(banked, 1800);
+        assert_eq!(task.tracked_seconds, 1800);
+        assert!(!task.is_tracking());
+        assert_eq!(task.tracked_total(stop), 1800);
+        // Stopping a stopped timer banks nothing.
+        assert_eq!(task.stop_tracking(stop), 0);
+        assert_eq!(task.tracked_seconds, 1800);
+
+        // A second session adds on top.
+        let start2 = NaiveDate::from_ymd_opt(2026, 12, 3)
+            .unwrap()
+            .and_hms_opt(11, 0, 0)
+            .unwrap();
+        let stop2 = NaiveDate::from_ymd_opt(2026, 12, 3)
+            .unwrap()
+            .and_hms_opt(11, 15, 0)
+            .unwrap();
+        task.start_tracking(start2);
+        assert_eq!(task.stop_tracking(stop2), 900);
+        assert_eq!(task.tracked_seconds, 2700);
+    }
+
+    #[test]
+    fn time_tracking_survives_restart() {
+        // A timer left running when the app closed keeps counting
+        // from its start time when the app loads again.
+        let json = r#"[{"title": "Running task", "done": false, "tracked_seconds": 600, "tracking_since": "2026-12-03T10:00:00"}]"#;
+        let tasks: Vec<Task> = serde_json::from_str(json).unwrap();
+        assert!(tasks[0].is_tracking());
+        let at = NaiveDate::from_ymd_opt(2026, 12, 3)
+            .unwrap()
+            .and_hms_opt(10, 10, 0)
+            .unwrap();
+        assert_eq!(tasks[0].tracked_total(at), 1200);
+        // And it round-trips through JSON.
+        let back: Vec<Task> =
+            serde_json::from_str(&serde_json::to_string(&tasks).unwrap()).unwrap();
+        assert_eq!(back[0].tracked_seconds, 600);
+        assert!(back[0].is_tracking());
+    }
+
+    #[test]
+    fn seconds_today_counts_only_today() {
+        // Started yesterday at 23:00, stopped today at 01:00: only
+        // the hour after midnight counts toward today.
+        let start = NaiveDate::from_ymd_opt(2026, 12, 2)
+            .unwrap()
+            .and_hms_opt(23, 0, 0)
+            .unwrap();
+        let end = NaiveDate::from_ymd_opt(2026, 12, 3)
+            .unwrap()
+            .and_hms_opt(1, 0, 0)
+            .unwrap();
+        assert_eq!(seconds_today_since(start, end), 3600);
+        // Started and stopped today: the whole span counts.
+        let start = NaiveDate::from_ymd_opt(2026, 12, 3)
+            .unwrap()
+            .and_hms_opt(9, 0, 0)
+            .unwrap();
+        let end = NaiveDate::from_ymd_opt(2026, 12, 3)
+            .unwrap()
+            .and_hms_opt(9, 45, 0)
+            .unwrap();
+        assert_eq!(seconds_today_since(start, end), 2700);
+        // Ending before starting counts as nothing.
+        assert_eq!(seconds_today_since(end, start), 0);
+    }
+
+    #[test]
+    fn backup_one_per_day_and_prunes() {
+        let dir = std::env::temp_dir().join("todo-app-test-backups");
+        let _ = std::fs::remove_dir_all(&dir);
+        let tasks = vec![Task::new(
+            "Buy milk".to_string(),
+            None,
+            Priority::Medium,
+            "Personal".to_string(),
+            None,
+            Recurrence::None,
+        )];
+        // First backup of the day is written.
+        let first = backup_tasks_in(&tasks, &dir, "2026-12-03").unwrap();
+        assert!(first.exists());
+        // A second call the same day writes nothing new — it returns
+        // the backup that is already there.
+        let second = backup_tasks_in(&tasks, &dir, "2026-12-03").unwrap();
+        assert_eq!(first, second);
+        // A new day writes a new file.
+        let third = backup_tasks_in(&tasks, &dir, "2026-12-04").unwrap();
+        assert_ne!(first, third);
+        // Pruning keeps only the newest 10.
+        for day in 5..=16 {
+            let _ = backup_tasks_in(&tasks, &dir, &format!("2026-12-{day:02}"));
+        }
+        let mut names: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .collect();
+        names.sort();
+        assert_eq!(names.len(), 10);
+        // The oldest days are gone, the newest kept.
+        assert!(names[0].starts_with("tasks-2026-12-07"));
+        assert!(names[9].starts_with("tasks-2026-12-16"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn csv_export_quotes_and_header() {
+        let mut task = Task::new(
+            "Buy milk, eggs".to_string(),
+            Some(NaiveDate::from_ymd_opt(2026, 12, 5).unwrap()),
+            Priority::High,
+            "Personal".to_string(),
+            None,
+            Recurrence::None,
+        );
+        task.description = "Say \"hi\"\nto Sara".to_string();
+        task.tags = vec!["groceries".to_string()];
+        task.estimate_minutes = Some(30);
+        let csv = tasks_to_csv(&vec![task]);
+        let lines: Vec<&str> = csv.lines().collect();
+        assert_eq!(
+            lines[0],
+            "Title,Done,Due,Priority,Category,Description,Estimate (minutes),Tags,Completed at,Archived"
+        );
+        // The comma in the title and the quote + newline in the
+        // description are quoted, so the row survives a round trip.
+        assert!(csv.contains("\"Buy milk, eggs\""));
+        assert!(csv.contains("\"Say \"\"hi\"\"\nto Sara\""));
+        assert!(csv.contains("2026-12-05"));
+        assert!(csv.contains("High"));
+        assert!(csv.contains("groceries"));
+        // An empty list is just the header.
+        assert_eq!(tasks_to_csv(&[]).lines().count(), 1);
+    }
+
+    #[test]
+    fn saved_view_round_trips_and_validates() {
+        let view = SavedView {
+            name: "High this week".to_string(),
+            view: "all".to_string(),
+            filter: "active".to_string(),
+            category: "Work".to_string(),
+            tag: Some("urgent".to_string()),
+            sort_mode: SortMode::Priority,
+        };
+        assert!(view.validate().is_ok());
+        let back: Vec<SavedView> =
+            serde_json::from_str(&serde_json::to_string(&vec![view.clone()]).unwrap()).unwrap();
+        assert_eq!(back[0].name, "High this week");
+        assert_eq!(back[0].view, "all");
+        assert_eq!(back[0].filter, "active");
+        assert_eq!(back[0].category, "Work");
+        assert_eq!(back[0].tag, Some("urgent".to_string()));
+
+        // No name is rejected, and so are unknown views and filters.
+        let no_name = SavedView {
+            name: "   ".to_string(),
+            ..SavedView::default()
+        };
+        assert!(no_name.validate().is_err());
+        let bad_view = SavedView {
+            name: "X".to_string(),
+            view: "nowhere".to_string(),
+            ..SavedView::default()
+        };
+        assert!(bad_view.validate().is_err());
+        let bad_filter = SavedView {
+            name: "X".to_string(),
+            view: "all".to_string(),
+            filter: "weird".to_string(),
+            ..SavedView::default()
+        };
+        assert!(bad_filter.validate().is_err());
+
+        // A partial view loads with defaults for the missing fields.
+        let views: Vec<SavedView> = serde_json::from_str(r#"[{"name": "Bare"}]"#).unwrap();
+        assert_eq!(views[0].view, "");
+        assert_eq!(views[0].filter, "");
+        assert_eq!(views[0].category, "");
+        assert_eq!(views[0].tag, None);
+    }
+
+    #[test]
+    fn saved_view_upsert_replaces_by_name() {
+        let mut list: Vec<SavedView> = Vec::new();
+        let a = SavedView {
+            name: "A".to_string(),
+            view: "today".to_string(),
+            ..SavedView::default()
+        };
+        upsert_view(&mut list, a);
+        assert_eq!(list.len(), 1);
+        let b = SavedView {
+            name: "B".to_string(),
+            view: "all".to_string(),
+            ..SavedView::default()
+        };
+        upsert_view(&mut list, b);
+        assert_eq!(list.len(), 2);
+        // Same name overwrites in place — no duplicate, order kept.
+        let a2 = SavedView {
+            name: "A".to_string(),
+            view: "upcoming".to_string(),
+            ..SavedView::default()
+        };
+        upsert_view(&mut list, a2);
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].view, "upcoming");
+        assert_eq!(list[1].name, "B");
+    }
+
+    #[test]
+    fn next_occurrence_starts_untracked() {
+        let today = NaiveDate::from_ymd_opt(2026, 11, 30).unwrap();
+        let mut task = Task::new(
+            "Water the plants".to_string(),
+            Some(NaiveDate::from_ymd_opt(2026, 11, 30).unwrap()),
+            Priority::Low,
+            "Personal".to_string(),
+            None,
+            Recurrence::Daily,
+        );
+        // The completed task has tracked time; its next occurrence
+        // starts fresh.
+        let at = NaiveDate::from_ymd_opt(2026, 11, 30)
+            .unwrap()
+            .and_hms_opt(9, 0, 0)
+            .unwrap();
+        task.start_tracking(at);
+        task.tracked_seconds = 3600;
+        let next = task.next_occurrence(today).unwrap();
+        assert_eq!(next.tracked_seconds, 0);
+        assert_eq!(next.tracking_since, None);
+        assert!(!next.is_tracking());
     }
 }

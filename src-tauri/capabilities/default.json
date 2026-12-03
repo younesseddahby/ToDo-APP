@@ -1,1 +1,1 @@
-{"$schema":"https://schema.tauri.app/config/2","description":"Capability for the main window.","identifier":"default","permissions":["core:default","core:window:default"],"windows":["main"]}
+{"$schema":"https://schema.tauri.app/config/2","description":"Capability for the main window.","identifier":"default","permissions":["core:default","core:window:default","global-shortcut:allow-register","global-shortcut:allow-unregister","updater:allow-check","updater:allow-download-and-install"],"windows":["main"]}
