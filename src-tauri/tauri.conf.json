@@ -38,6 +38,13 @@
       "nsis",
       "dmg"
     ],
+    "linux": {
+      "pacman": {
+        "source": [
+          "https://github.com/younesseddahby/ToDo-APP/releases/download/v${_pkgver}/To%20Do_${_pkgver}_x86_64.tar.gz"
+        ]
+      }
+    },
     "windows": {
       "webviewInstallMode": {
         "type": "offlineInstaller"
