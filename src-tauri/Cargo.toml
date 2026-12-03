@@ -1,6 +1,6 @@
 [package]
 name = "todo-app"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 license = "MIT"
 description = "A small desktop to-do app in Rust — tasks with due dates, priorities, reminders, and attachments."
