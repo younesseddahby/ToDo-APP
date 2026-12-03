@@ -72,14 +72,14 @@ jobs:
             - **macOS:** the `.dmg` (unsigned)
           releaseDraft: false
           prerelease: false
-     - name: Upload pacman AUR files
-   if: matrix.platform == 'ubuntu-22.04'
-   env:
-     GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-   run: |
-     cd src-tauri/target/release/bundle/pacman
-     if ls *.tar.gz >/dev/null 2>&1; then
-       gh release upload "${{ github.ref_name }}" *.tar.gz PKGBUILD .SRCINFO --clobber
-     else
-       echo "No pacman tarball produced, skipping upload"
-     fi
+      - name: Upload pacman AUR files
+    if: matrix.platform == 'ubuntu-22.04'
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    run: |
+      cd src-tauri/target/release/bundle/pacman
+      if ls *.tar.gz >/dev/null 2>&1; then
+        gh release upload "${{ github.ref_name }}" *.tar.gz PKGBUILD .SRCINFO --clobber
+      else
+        echo "No pacman tarball produced, skipping upload"
+      fi
