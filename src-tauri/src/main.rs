@@ -488,6 +488,45 @@ fn import_tasks(state: State<'_, SharedState>, path: String) -> Result<Vec<Task>
     Ok(state.tasks.clone())
 }
 
+// What a CSV import returns: the full list (like import_tasks),
+// plus how many tasks were added and how many rows were skipped,
+// so the page can say what happened instead of just a new count.
+#[derive(Serialize)]
+struct CsvImportResult {
+    tasks: Vec<Task>,
+    imported: usize,
+    skipped: usize,
+}
+
+// Import tasks from a CSV file — the same shape Export CSV writes,
+// and the shape other apps' exports usually have. Like the JSON
+// import, tasks are ADDED: nothing is wiped. Rows with an empty
+// title are skipped and counted, so one bad row never blocks the
+// rest of the file.
+#[tauri::command]
+fn import_tasks_csv(state: State<'_, SharedState>, path: String) -> Result<CsvImportResult, String> {
+    const MAX_IMPORT_BYTES: u64 = 10 * 1024 * 1024;
+    let meta = std::fs::metadata(&path).map_err(|_| "Could not read that file.".to_string())?;
+    if meta.len() > MAX_IMPORT_BYTES {
+        return Err("That file is too large to be a task list.".to_string());
+    }
+    let text = std::fs::read_to_string(&path)
+        .map_err(|_| "Could not read that file.".to_string())?;
+    let (mut imported, skipped) = task::tasks_from_csv(&text);
+    if imported.is_empty() {
+        return Err("No tasks found in that file.".to_string());
+    }
+    let mut state = state.lock().unwrap();
+    let n = imported.len();
+    state.tasks.append(&mut imported);
+    state.save_tasks();
+    Ok(CsvImportResult {
+        tasks: state.tasks.clone(),
+        imported: n,
+        skipped,
+    })
+}
+
 // Backups: list the automatic daily backups, newest first.
 #[tauri::command]
 fn list_backups() -> Vec<task::BackupInfo> {
@@ -913,6 +952,7 @@ fn main() {
             start_timer,
             stop_timer,
             export_tasks_csv,
+            import_tasks_csv,
             get_views,
             save_view,
             delete_view,

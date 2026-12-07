@@ -3743,7 +3743,9 @@ async function mockInvoke(cmd, args) {
       m.tasks[args.index].subtasks.splice(args.subIndex, 1);
       return ok(m.tasks);
     case "pick_file":
-      return ok("/home/youss/Pictures/note.png");
+      // A test may set window.__mock_pick_path to steer which file
+      // the picker "returns"; otherwise it is a picture, as before.
+      return ok(window.__mock_pick_path || "/home/youss/Pictures/note.png");
     case "attach_to_task":
       m.tasks[args.index].attachments.push({
         stored_name: args.source.split("/").pop(),
@@ -3791,6 +3793,17 @@ async function mockInvoke(cmd, args) {
         tracked_seconds: 0, tracking_since: null,
       });
       return ok(m.tasks);
+    }
+    case "import_tasks_csv": {
+      // Mock: pretend the picked CSV holds one task (and no bad rows).
+      m.tasks.push({
+        title: "CSV task", description: "", due: null, priority: "Medium",
+        category: "Work", done: false, doing: false, archived: false,
+        reminder: null, recurrence: "None", estimate_minutes: null,
+        tags: [], subtasks: [], attachments: [], completed_at: null,
+        tracked_seconds: 0, tracking_since: null,
+      });
+      return ok({ tasks: m.tasks, imported: 1, skipped: 0 });
     }
     case "get_templates":
       return ok(m.templates);
@@ -4107,10 +4120,20 @@ function init() {
       const path = await invoke("pick_file", {});
       if (!path) return;
       const before = tasks.length;
-      tasks = await invoke("import_tasks", { path });
       const note = $("export-note");
       note.hidden = false;
-      note.textContent = `Imported ${tasks.length - before} task${tasks.length - before === 1 ? "" : "s"} from ${path.split("/").pop()}.`;
+      // A CSV file takes the CSV import; anything else takes the
+      // JSON import. Both add tasks — neither wipes the list.
+      if (path.toLowerCase().endsWith(".csv")) {
+        const res = await invoke("import_tasks_csv", { path });
+        tasks = res.tasks;
+        const plural = (n) => (n === 1 ? "" : "s");
+        note.textContent = `Imported ${res.imported} task${plural(res.imported)} from ${path.split("/").pop()}.` +
+          (res.skipped > 0 ? ` Skipped ${res.skipped} row${plural(res.skipped)} with no title.` : "");
+      } else {
+        tasks = await invoke("import_tasks", { path });
+        note.textContent = `Imported ${tasks.length - before} task${tasks.length - before === 1 ? "" : "s"} from ${path.split("/").pop()}.`;
+      }
       render();
     } catch (e) { alert(String(e)); }
   });

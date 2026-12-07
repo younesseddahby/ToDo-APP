@@ -1197,6 +1197,194 @@ pub fn export_tasks_csv(tasks: &[Task]) -> Option<PathBuf> {
     Some(path)
 }
 
+// ---- CSV import (the reverse of `tasks_to_csv`) ----
+// A CSV row parser: fields split on commas outside quotes, a quote
+// inside a quoted field is doubled (""), and a quoted field may hold
+// commas, quotes and line breaks — the export writes exactly that.
+// A line break inside quotes belongs to the field, not the row.
+pub fn parse_csv(text: &str) -> Vec<Vec<String>> {
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    let mut row: Vec<String> = Vec::new();
+    let mut field = String::new();
+    let mut in_quotes = false;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if in_quotes {
+            if c == '"' {
+                if chars.peek() == Some(&'"') {
+                    chars.next();
+                    field.push('"');
+                } else {
+                    in_quotes = false;
+                }
+            } else {
+                field.push(c);
+            }
+        } else if c == '"' && field.is_empty() {
+            in_quotes = true;
+        } else if c == ',' {
+            row.push(std::mem::take(&mut field));
+        } else if c == '\r' {
+            // CRLF: the \n that follows ends the row; a lone \r does too.
+            if chars.peek() == Some(&'\n') {
+                chars.next();
+            }
+            row.push(std::mem::take(&mut field));
+            rows.push(std::mem::take(&mut row));
+        } else if c == '\n' {
+            row.push(std::mem::take(&mut field));
+            rows.push(std::mem::take(&mut row));
+        } else {
+            field.push(c);
+        }
+    }
+    // The last row, when the file does not end with a line break.
+    if in_quotes || !field.is_empty() || !row.is_empty() {
+        row.push(field);
+        rows.push(row);
+    }
+    rows
+}
+
+// One yes/no cell: "yes" (and the lenient "true"/"1"/"x") means yes.
+fn csv_yes(value: &str) -> bool {
+    matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "yes" | "true" | "1" | "x"
+    )
+}
+
+fn parse_csv_date(value: &str) -> Option<NaiveDate> {
+    let v = value.trim();
+    if v.is_empty() {
+        return None;
+    }
+    NaiveDate::parse_from_str(v, "%Y-%m-%d").ok()
+}
+
+fn parse_csv_priority(value: &str) -> Priority {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "high" => Priority::High,
+        "low" => Priority::Low,
+        _ => Priority::Medium,
+    }
+}
+
+fn parse_csv_estimate(value: &str) -> Option<u32> {
+    let n: u32 = value.trim().parse().ok()?;
+    if (1..=1440).contains(&n) {
+        Some(n)
+    } else {
+        None
+    }
+}
+
+// The export's column order, used when a file has no header row.
+const CSV_COLUMNS: [&str; 10] = [
+    "title",
+    "done",
+    "due",
+    "priority",
+    "category",
+    "description",
+    "estimate (minutes)",
+    "tags",
+    "completed at",
+    "archived",
+];
+
+// Tasks from CSV text, plus how many rows were skipped. The header
+// row (when present) names the columns, so files from other apps
+// work as long as they use the same column names in any order; a
+// file without a header is read in the export's column order. A row
+// with an empty title is skipped and counted — one bad row never
+// blocks the rest of the file. Bad dates or estimates fall back to
+// empty instead of dropping the row.
+pub fn tasks_from_csv(text: &str) -> (Vec<Task>, usize) {
+    let rows = parse_csv(text);
+    if rows.is_empty() {
+        return (Vec::new(), 0);
+    }
+    // A header row names its columns — it holds "title" plus at
+    // least one other known column name, in any order. A plain task
+    // row never holds two column names, so a task actually titled
+    // "Title" is still read as a task. Without a header, the
+    // export's column order applies.
+    let first = &rows[0];
+    let known = |c: &str| {
+        let c = c.trim().to_ascii_lowercase();
+        c == "estimate" || CSV_COLUMNS.contains(&c.as_str())
+    };
+    let has_header = first.iter().filter(|c| known(c)).count() >= 2
+        && first
+            .iter()
+            .any(|c| c.trim().eq_ignore_ascii_case("title"));
+    let columns: Vec<String> = if has_header {
+        first.iter().map(|c| c.trim().to_ascii_lowercase()).collect()
+    } else {
+        CSV_COLUMNS.iter().map(|c| c.to_string()).collect()
+    };
+    let col = |row: &[String], name: &str| -> String {
+        columns
+            .iter()
+            .position(|c| c == name)
+            .and_then(|i| row.get(i))
+            .cloned()
+            .unwrap_or_default()
+    };
+    let start = if has_header { 1 } else { 0 };
+    let mut tasks = Vec::new();
+    let mut skipped = 0;
+    for row in rows.iter().skip(start) {
+        // A row of empty cells (a blank line) is not a task.
+        if row.iter().all(|c| c.trim().is_empty()) {
+            continue;
+        }
+        let title = col(row, "title").trim().to_string();
+        if title.is_empty() {
+            skipped += 1;
+            continue;
+        }
+        let done = csv_yes(&col(row, "done"));
+        let completed_at = parse_csv_date(&col(row, "completed at"))
+            .or_else(|| if done { Some(today()) } else { None });
+        let tags = col(row, "tags")
+            .split(';')
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+            .collect();
+        tasks.push(Task {
+            title,
+            done,
+            doing: false,
+            due: parse_csv_date(&col(row, "due")),
+            priority: parse_csv_priority(&col(row, "priority")),
+            category: {
+                let c = col(row, "category").trim().to_string();
+                if c.is_empty() {
+                    default_category()
+                } else {
+                    c
+                }
+            },
+            description: col(row, "description"),
+            attachments: Vec::new(),
+            reminder: None,
+            reminder_fired: false,
+            recurrence: Recurrence::None,
+            subtasks: Vec::new(),
+            completed_at,
+            estimate_minutes: parse_csv_estimate(&col(row, "estimate (minutes)"))
+                .or_else(|| parse_csv_estimate(&col(row, "estimate"))),
+            tracked_seconds: 0,
+            tracking_since: None,
+            tags,
+            archived: csv_yes(&col(row, "archived")),
+        });
+    }
+    (tasks, skipped)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2455,6 +2643,106 @@ mod tests {
         assert!(csv.contains("groceries"));
         // An empty list is just the header.
         assert_eq!(tasks_to_csv(&[]).lines().count(), 1);
+    }
+
+    #[test]
+    fn csv_parser_quotes_crlf_and_newlines() {
+        // Quoted commas, doubled quotes, CRLF endings, and a line
+        // break inside a quoted field (the export writes those).
+        let text = "Title,Description\r\n\"Buy milk, eggs\",\"Say \"\"hi\"\"\nto Sara\"\r\nPlain,Simple\r\n";
+        let rows = parse_csv(text);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0], vec!["Title", "Description"]);
+        assert_eq!(rows[1], vec!["Buy milk, eggs", "Say \"hi\"\nto Sara"]);
+        assert_eq!(rows[2], vec!["Plain", "Simple"]);
+        // No trailing line break: the last row still parses.
+        assert_eq!(parse_csv("a,b"), vec![vec!["a", "b"]]);
+        // An empty file has no rows at all.
+        assert!(parse_csv("").is_empty());
+    }
+
+    #[test]
+    fn csv_import_round_trips_export() {
+        let mut task = Task::new(
+            "Buy milk, eggs".to_string(),
+            Some(NaiveDate::from_ymd_opt(2026, 12, 5).unwrap()),
+            Priority::High,
+            "Personal".to_string(),
+            None,
+            Recurrence::None,
+        );
+        task.description = "Say \"hi\"\nto Sara".to_string();
+        task.tags = vec!["groceries".to_string(), "weekly".to_string()];
+        task.estimate_minutes = Some(30);
+        task.done = true;
+        task.completed_at = Some(NaiveDate::from_ymd_opt(2026, 12, 6).unwrap());
+        let csv = tasks_to_csv(&vec![task]);
+        let (back, skipped) = tasks_from_csv(&csv);
+        assert_eq!(skipped, 0);
+        assert_eq!(back.len(), 1);
+        let t = &back[0];
+        assert_eq!(t.title, "Buy milk, eggs");
+        assert!(t.done);
+        assert_eq!(t.due, Some(NaiveDate::from_ymd_opt(2026, 12, 5).unwrap()));
+        assert_eq!(t.priority, Priority::High);
+        assert_eq!(t.category, "Personal");
+        assert_eq!(t.description, "Say \"hi\"\nto Sara");
+        assert_eq!(t.estimate_minutes, Some(30));
+        assert_eq!(t.tags, vec!["groceries", "weekly"]);
+        assert_eq!(
+            t.completed_at,
+            Some(NaiveDate::from_ymd_opt(2026, 12, 6).unwrap())
+        );
+        assert!(!t.archived);
+    }
+
+    #[test]
+    fn csv_import_skips_empty_titles_and_counts() {
+        let text = "Title,Done,Due,Priority,Category,Description,Estimate (minutes),Tags,Completed at,Archived\n\
+            Good task,no,,Medium,Work,,30,,,\n\
+            ,no,,Medium,Work,,,,,\n\
+            \n\
+            Another task,yes,2026-12-06,Low,Personal,,,\"a; b\",2026-12-06,no\n";
+        let (tasks, skipped) = tasks_from_csv(text);
+        assert_eq!(skipped, 1);
+        assert_eq!(tasks.len(), 2);
+        assert_eq!(tasks[0].title, "Good task");
+        assert_eq!(tasks[1].title, "Another task");
+        assert!(tasks[1].done);
+        assert_eq!(tasks[1].tags, vec!["a", "b"]);
+    }
+
+    #[test]
+    fn csv_import_headerless_and_reordered_columns() {
+        // No header: the export's column order applies.
+        let (tasks, _) = tasks_from_csv("Plain task,no,2026-12-07,Low,Personal,,15,,,\n");
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(tasks[0].title, "Plain task");
+        assert_eq!(tasks[0].estimate_minutes, Some(15));
+        // A header names the columns, so any order works.
+        let text = "Category,Title,Done\nWork,Reordered task,yes\n";
+        let (tasks, _) = tasks_from_csv(text);
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(tasks[0].title, "Reordered task");
+        assert_eq!(tasks[0].category, "Work");
+        assert!(tasks[0].done);
+    }
+
+    #[test]
+    fn csv_import_bad_dates_and_estimates_fall_back() {
+        let text = "Title,Done,Due,Priority,Category,Description,Estimate (minutes),Tags,Completed at,Archived\n\
+            Wonky task,yes,not-a-date,Urgent,Work,,99999,,,\n";
+        let (tasks, skipped) = tasks_from_csv(text);
+        assert_eq!(skipped, 0);
+        assert_eq!(tasks.len(), 1);
+        let t = &tasks[0];
+        // The bad date and estimate fall back to empty; the row stays.
+        assert_eq!(t.due, None);
+        assert_eq!(t.estimate_minutes, None);
+        // An unknown priority falls back to Medium.
+        assert_eq!(t.priority, Priority::Medium);
+        // Done with no completion date is stamped today, like a tick.
+        assert_eq!(t.completed_at, Some(today()));
     }
 
     #[test]
