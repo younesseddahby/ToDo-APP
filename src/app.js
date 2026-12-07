@@ -878,6 +878,111 @@ function renderReviewView() {
   if (thisBtn) thisBtn.addEventListener("click", () => { reviewWeekOffset = 0; render(); });
 }
 
+// ---------- Habits ----------
+// A habit is a task that repeats Daily. The habit is the title: the
+// completed copies carry the history (their completed_at dates), so
+// no new storage is needed — the streaks reuse the stats helpers
+// (computeStreak / computeBestStreak) on the title's own counts.
+function habitTitles() {
+  const titles = new Set();
+  for (const t of tasks) {
+    if (t.recurrence === "Daily" && !t.archived && t.title.trim()) {
+      titles.add(t.title);
+    }
+  }
+  return [...titles].sort((a, b) => a.localeCompare(b));
+}
+
+function habitCounts(title) {
+  const counts = {};
+  for (const t of tasks) {
+    if (t.title === title && t.done && t.completed_at) {
+      counts[t.completed_at] = (counts[t.completed_at] || 0) + 1;
+    }
+  }
+  return counts;
+}
+
+function renderHabitsView() {
+  const box = $("habit-list");
+  box.innerHTML = "";
+  const today = todayStr();
+  const titles = habitTitles();
+  if (!titles.length) {
+    box.appendChild(emptyNote("No daily habits yet — add one above, or make any task repeat Daily and it will show up here."));
+    return;
+  }
+  for (const title of titles) {
+    const counts = habitCounts(title);
+    const streak = computeStreak(counts);
+    const best = computeBestStreak(counts);
+    const doneToday = (counts[today] || 0) > 0;
+    // Today's occurrence: open, due today or earlier (or with no due
+    // date — it is actionable today). A future-due occurrence is not
+    // today's habit yet.
+    const open = tasks.findIndex((t) =>
+      t.title === title && !t.done && !t.archived
+      && t.recurrence === "Daily" && (!t.due || t.due <= today));
+    const next = tasks
+      .filter((t) => t.title === title && !t.done && !t.archived && t.recurrence === "Daily" && t.due && t.due > today)
+      .sort((a, b) => (a.due < b.due ? -1 : 1))[0];
+
+    const card = document.createElement("section");
+    card.className = "settings-card habit-card";
+    const head = document.createElement("div");
+    head.className = "habit-head";
+    const name = document.createElement("span");
+    name.className = "habit-title";
+    name.textContent = title;
+    head.appendChild(name);
+    const streakEl = document.createElement("span");
+    streakEl.className = "habit-streak";
+    streakEl.textContent = streak > 0
+      ? `${streak}-day streak${best > streak ? ` · best ${best}` : ""}`
+      : (best > 0 ? `Best ${best} day${best === 1 ? "" : "s"}` : "No streak yet");
+    head.appendChild(streakEl);
+    card.appendChild(head);
+
+    // The last 14 days, today on the right; a filled cell is a day
+    // the habit was done. Today gets the outline, like the heatmap.
+    const grid = document.createElement("div");
+    grid.className = "habit-grid";
+    for (let i = 13; i >= 0; i--) {
+      const ds = dateOffset(-i);
+      const cell = document.createElement("div");
+      cell.className = "heat-cell" + ((counts[ds] || 0) > 0 ? " l4" : "") + (ds === today ? " today" : "");
+      cell.title = (counts[ds] || 0) > 0
+        ? `Done on ${fmtDay(ds)}`
+        : `Not done on ${fmtDay(ds)}`;
+      cell.setAttribute("aria-label", cell.title);
+      grid.appendChild(cell);
+    }
+    card.appendChild(grid);
+
+    const foot = document.createElement("div");
+    foot.className = "habit-foot";
+    if (doneToday) {
+      foot.textContent = "Done today — nice, the streak lives on.";
+    } else if (open !== -1) {
+      const btn = document.createElement("button");
+      btn.className = "btn";
+      btn.type = "button";
+      btn.textContent = "Check off today";
+      btn.addEventListener("click", async () => {
+        try { tasks = await invoke("toggle_task", { index: open }); render(); }
+        catch (e) { alert(String(e)); }
+      });
+      foot.appendChild(btn);
+    } else if (next) {
+      foot.textContent = `Starts ${fmtDay(next.due)} — nothing to check off yet.`;
+    } else {
+      foot.textContent = "No open occurrence — add the habit again to restart it.";
+    }
+    card.appendChild(foot);
+    box.appendChild(card);
+  }
+}
+
 // ---------- Theme ----------
 // The system theme is a nice-to-have: never let it break the whole
 // page if the webview does not offer matchMedia.
@@ -1238,6 +1343,13 @@ function renderHeader() {
       ? "Nothing finished this week yet — finish one task and it shows up here."
       : `${doneWeek} task${doneWeek === 1 ? "" : "s"} finished this week.`;
     prog.hidden = true;
+  } else if (view === "habits") {
+    head.textContent = "Habits";
+    const n = habitTitles().length;
+    sub.textContent = n === 0
+      ? "No daily habits yet — add one below, or make a task repeat Daily."
+      : `${n} daily habit${n === 1 ? "" : "s"} — tick today off, keep the streak alive.`;
+    prog.hidden = true;
   }
   // Day load: only on the Today view, and only when at least one
   // task today carries an estimate. It is re-rendered with every
@@ -1263,6 +1375,7 @@ function renderActiveView() {
   $("view-calendar").hidden = view !== "calendar";
   $("view-stats").hidden = view !== "stats";
   $("view-review").hidden = view !== "review";
+  $("view-habits").hidden = view !== "habits";
   $("view-tasks-shell").hidden = view === "settings";
   $("view-settings").hidden = view !== "settings";
   // The add card only belongs on the list views — adding a task from
@@ -1279,6 +1392,7 @@ function renderActiveView() {
   else if (view === "calendar") renderCalendar();
   else if (view === "stats") renderStatsView();
   else if (view === "review") renderReviewView();
+  else if (view === "habits") renderHabitsView();
   else if (view === "settings") renderSettings();
 }
 
@@ -3930,7 +4044,7 @@ async function mockInvoke(cmd, args) {
     case "save_view": {
       const v = args.view;
       if (!v.name || !v.name.trim()) fail("Give the view a name.");
-      if (!["today", "upcoming", "overdue", "all", "completed", "board", "archive", "calendar", "stats", "review"].includes(v.view)) fail("That view does not exist.");
+      if (!["today", "upcoming", "overdue", "all", "completed", "board", "archive", "calendar", "stats", "review", "habits"].includes(v.view)) fail("That view does not exist.");
       if (!["all", "active", "done"].includes(v.filter)) fail("That filter does not exist.");
       m.views = m.views || [];
       const clean = {
@@ -4042,7 +4156,7 @@ function init() {
     }
     if (e.key === "n") {
       e.preventDefault();
-      if (view === "settings" || view === "stats" || view === "review") setView("today");
+      if (view === "settings" || view === "stats" || view === "review" || view === "habits") setView("today");
       if (focusIndex !== null) closeFocus();
       $("new-title").focus();
     }
@@ -4059,6 +4173,26 @@ function init() {
   // The repeat options show only when the task actually repeats.
   $("new-recurrence").addEventListener("change", () => syncRecurOptions("new"));
   $("edit-recurrence").addEventListener("change", () => syncRecurOptions("edit"));
+  // A new habit is a task that repeats Daily, due today.
+  $("habit-add-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const title = $("habit-add-title").value.trim();
+    if (!title) return;
+    try {
+      tasks = await invoke("add_task", {
+        input: {
+          title, due: todayStr(),
+          priority: settings.default_priority || "Medium",
+          category: settings.default_category || "Other",
+          description: "", reminder: "", recurrence: "Daily",
+          recurFromCompletion: false, recurSkipMissed: false, recurEnd: "",
+          estimateMinutes: null, tags: [], attachSources: [],
+        },
+      });
+      $("habit-add-title").value = "";
+      render();
+    } catch (err) { alert(String(err)); }
+  });
   $("btn-attach").addEventListener("click", async () => {
     try {
       const path = await invoke("pick_file", {});
@@ -4127,7 +4261,7 @@ function init() {
   if (hasTauri && window.__TAURI__ && window.__TAURI__.event
       && typeof window.__TAURI__.event.listen === "function") {
     window.__TAURI__.event.listen("quick-add", () => {
-      if (view === "settings" || view === "stats" || view === "review") setView("today");
+      if (view === "settings" || view === "stats" || view === "review" || view === "habits") setView("today");
       if (focusIndex !== null) closeFocus();
       $("new-title").focus();
     }).catch(() => { /* the event is optional */ });

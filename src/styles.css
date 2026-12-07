@@ -560,6 +560,17 @@ textarea.field-input { resize: vertical; min-height: 52px; line-height: 1.45; }
 .heat-empty { visibility: hidden; }
 .heatmap-legend { display: flex; align-items: center; justify-content: flex-end; gap: 5px; font-size: 11px; color: var(--faint); }
 .heatmap-legend .heat-cell { width: 12px; height: 12px; }
+/* Habits: one card per daily habit — title + streak, a 14-day
+   check-off grid reusing the heatmap cells, and the action row. */
+.habit-add { display: flex; gap: 8px; margin-bottom: 16px; }
+.habit-add .field-input { flex: 1; }
+.habit-card { margin-bottom: 12px; }
+.habit-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.habit-title { font-weight: 650; font-size: 15px; }
+.habit-streak { font-size: 13px; color: var(--muted); white-space: nowrap; }
+.habit-grid { display: flex; gap: 4px; margin: 10px 0; flex-wrap: wrap; }
+.habit-grid .heat-cell { width: 18px; height: 18px; }
+.habit-foot { display: flex; align-items: center; gap: 8px; font-size: 13.5px; color: var(--muted); }
 .stats-completion { align-items: center; text-align: center; }
 .stats-completion h2 { align-self: flex-start; }
 .completion-ring {
