@@ -488,6 +488,33 @@ fn import_tasks(state: State<'_, SharedState>, path: String) -> Result<Vec<Task>
     Ok(state.tasks.clone())
 }
 
+// Backups: list the automatic daily backups, newest first.
+#[tauri::command]
+fn list_backups() -> Vec<task::BackupInfo> {
+    task::list_backups()
+}
+
+// Restore a backup: the tasks in the backup replace the current
+// list. Before anything is replaced, the current list is saved as
+// a safety backup, so a restore can never wipe tasks without a
+// copy. The name is a plain file name — the backend refuses any
+// path, so only a real backup inside the backups folder can be
+// restored.
+#[tauri::command]
+fn restore_backup(state: State<'_, SharedState>, name: String) -> Result<Vec<Task>, String> {
+    let path = task::backup_file_path(&name)
+        .ok_or_else(|| "That backup is not available.".to_string())?;
+    let text =
+        std::fs::read_to_string(&path).map_err(|_| "Could not read that backup.".to_string())?;
+    let restored: Vec<Task> =
+        serde_json::from_str(&text).map_err(|_| "That file is not a task list.".to_string())?;
+    let mut state = state.lock().unwrap();
+    let _ = task::write_safety_backup(&state.tasks);
+    state.tasks = restored;
+    state.save_tasks();
+    Ok(state.tasks.clone())
+}
+
 // Templates: reusable task shapes, stored in templates.json next to
 // tasks.json. The name is the template's key.
 #[tauri::command]
@@ -876,6 +903,8 @@ fn main() {
             save_settings,
             export_tasks,
             import_tasks,
+            list_backups,
+            restore_backup,
             get_templates,
             save_template,
             delete_template,

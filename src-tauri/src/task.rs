@@ -994,6 +994,109 @@ pub fn prune_backups_in(dir: &std::path::Path, keep: usize) {
     }
 }
 
+// One automatic backup, as listed on the Settings page.
+#[derive(Debug, Clone, Serialize)]
+pub struct BackupInfo {
+    // The file name, e.g. "tasks-2026-12-06-093015.json".
+    pub name: String,
+    // The day the backup was made, from the file name.
+    pub date: String,
+    pub size_bytes: u64,
+    // How many tasks the backup holds, when the file still parses.
+    pub task_count: Option<usize>,
+}
+
+// List the automatic backups, newest first. A backup that cannot
+// be read is skipped — the list is informational, never fatal.
+pub fn list_backups() -> Vec<BackupInfo> {
+    let Some(dir) = backups_dir() else {
+        return Vec::new();
+    };
+    list_backups_in(&dir)
+}
+
+// The same, but with the folder given — used by the tests.
+pub fn list_backups_in(dir: &std::path::Path) -> Vec<BackupInfo> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .filter(|n| n.starts_with("tasks-") && n.ends_with(".json"))
+        .collect();
+    // The names carry the timestamp, so sorting them sorts by time.
+    names.sort();
+    names.reverse();
+    names
+        .iter()
+        .filter_map(|name| {
+            let path = dir.join(name);
+            let meta = fs::metadata(&path).ok()?;
+            let date = backup_date(name).to_string();
+            let task_count = fs::read_to_string(&path)
+                .ok()
+                .and_then(|text| serde_json::from_str::<Vec<serde_json::Value>>(&text).ok())
+                .map(|list| list.len());
+            Some(BackupInfo {
+                name: name.clone(),
+                date,
+                size_bytes: meta.len(),
+                task_count,
+            })
+        })
+        .collect()
+}
+
+// The day a backup file name carries: "tasks-2026-12-06-093015.json"
+// is 2026-12-06; a safety backup ("tasks-before-restore-2026-12-07-…")
+// carries its day after the "before-restore-" part.
+fn backup_date(name: &str) -> &str {
+    let rest = name.strip_prefix("tasks-").unwrap_or(name);
+    let rest = rest.strip_prefix("before-restore-").unwrap_or(rest);
+    if rest.len() >= 10 {
+        &rest[..10]
+    } else {
+        rest
+    }
+}
+
+// The path of a backup by file name — but only a plain file name
+// inside the backups folder. Anything with a separator, "..", or a
+// name that is not a "tasks-*.json" backup is rejected, so a crafted
+// name cannot make the app read or replace a file elsewhere.
+pub fn backup_file_path(name: &str) -> Option<PathBuf> {
+    if name.is_empty()
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains("..")
+        || !name.starts_with("tasks-")
+        || !name.ends_with(".json")
+    {
+        return None;
+    }
+    backups_dir().map(|d| d.join(name))
+}
+
+// Write a safety copy of the current tasks before a restore
+// replaces them. Unlike the daily backup this always writes a new
+// file, so the state being replaced is never lost. The name keeps it
+// out of the one-per-day rule (it is not "tasks-YYYY-MM-DD-…").
+pub fn write_safety_backup(tasks: &[Task]) -> Option<PathBuf> {
+    let dir = backups_dir()?;
+    write_safety_backup_in(tasks, &dir)
+}
+
+// The same, but with the folder given — used by the tests.
+pub fn write_safety_backup_in(tasks: &[Task], dir: &std::path::Path) -> Option<PathBuf> {
+    let _ = fs::create_dir_all(dir);
+    let stamp = now().format("%Y-%m-%d-%H%M%S").to_string();
+    let path = dir.join(format!("tasks-before-restore-{stamp}.json"));
+    let json = serde_json::to_string_pretty(tasks).ok()?;
+    fs::write(&path, json).ok()?;
+    Some(path)
+}
+
 // Where the settings file lives: <data dir>/todo-app/settings.json
 pub fn settings_path() -> Option<PathBuf> {
     dirs::data_dir().map(|dir| dir.join("todo-app").join("settings.json"))
@@ -2195,6 +2298,94 @@ mod tests {
         assert_eq!(seconds_today_since(start, end), 2700);
         // Ending before starting counts as nothing.
         assert_eq!(seconds_today_since(end, start), 0);
+    }
+
+    #[test]
+    fn backup_list_newest_first_with_counts() {
+        let dir = std::env::temp_dir().join("todo-app-test-backup-list");
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+        let tasks = vec![
+            Task::new(
+                "Buy milk".to_string(),
+                None,
+                Priority::Medium,
+                "Personal".to_string(),
+                None,
+                Recurrence::None,
+            ),
+            Task::new(
+                "Call Sara".to_string(),
+                None,
+                Priority::Medium,
+                "Work".to_string(),
+                None,
+                Recurrence::None,
+            ),
+        ];
+        let _ = backup_tasks_in(&tasks, &dir, "2026-12-05");
+        let _ = backup_tasks_in(&tasks, &dir, "2026-12-06");
+        // A file that is not a backup is ignored.
+        std::fs::write(dir.join("notes.txt"), "not a backup").unwrap();
+        let list = list_backups_in(&dir);
+        assert_eq!(list.len(), 2);
+        // Newest first, with the day from the file name and the
+        // number of tasks inside.
+        assert!(list[0].name.starts_with("tasks-2026-12-06"));
+        assert_eq!(list[0].date, "2026-12-06");
+        assert_eq!(list[0].task_count, Some(2));
+        assert!(list[0].size_bytes > 0);
+        assert!(list[1].name.starts_with("tasks-2026-12-05"));
+        assert_eq!(list[1].date, "2026-12-05");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn backup_file_path_rejects_crafted_names() {
+        assert!(backup_file_path("tasks-2026-12-06-093015.json").is_some());
+        assert!(backup_file_path("../tasks.json").is_none());
+        assert!(backup_file_path("tasks-2026-12-06-093015.json/../../tasks.json").is_none());
+        assert!(backup_file_path("tasks-2026-12-06-093015.txt").is_none());
+        assert!(backup_file_path("other-2026-12-06.json").is_none());
+        assert!(backup_file_path("").is_none());
+    }
+
+    #[test]
+    fn safety_backup_writes_a_copy_of_the_current_tasks() {
+        let dir = std::env::temp_dir().join("todo-app-test-safety-backup");
+        let _ = std::fs::remove_dir_all(&dir);
+        let tasks = vec![Task::new(
+            "Buy milk".to_string(),
+            None,
+            Priority::Medium,
+            "Personal".to_string(),
+            None,
+            Recurrence::None,
+        )];
+        let path = write_safety_backup_in(&tasks, &dir).unwrap();
+        assert!(path
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("tasks-before-restore-"));
+        let back: Vec<Task> =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(back.len(), 1);
+        assert_eq!(back[0].title, "Buy milk");
+        // The safety copy is a backup too, so the list shows it.
+        let list = list_backups_in(&dir);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].task_count, Some(1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn backup_date_from_file_names() {
+        assert_eq!(backup_date("tasks-2026-12-06-093015.json"), "2026-12-06");
+        assert_eq!(
+            backup_date("tasks-before-restore-2026-12-07-101530.json"),
+            "2026-12-07"
+        );
     }
 
     #[test]

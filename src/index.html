@@ -305,6 +305,8 @@
         <p class="data-line">Attachments folder <code id="path-attachments">—</code></p>
         <p class="data-line">Backups folder <code id="path-backups">—</code></p>
         <p class="form-note">A backup of your tasks is saved automatically once a day (the last 10 are kept).</p>
+        <div class="template-list" id="backup-list"></div>
+        <p class="form-note" id="backup-empty" hidden>No backups yet — the first one is saved automatically today.</p>
         <div class="data-actions">
           <button class="btn btn-ghost" id="btn-export" type="button">Export tasks to JSON</button>
           <button class="btn btn-ghost" id="btn-export-csv" type="button">Export tasks to CSV</button>
@@ -3664,6 +3666,7 @@ function renderSettings() {
     ? dataPaths.tasks.replace(/tasks\.json$/, "backups")
     : "—";
   renderTemplateList();
+  refreshBackupList();
 }
 
 async function saveSettingsFromForm() {
@@ -3684,6 +3687,58 @@ async function saveSettingsFromForm() {
   try {
     await invoke("save_settings", { settings });
     applyTheme();
+  } catch (e) { alert(String(e)); }
+}
+
+// ---------- Backups (restore) ----------
+// The backend saves a backup once a day; this lists them in
+// Settings so one can be restored. Restoring first saves the
+// current tasks as a safety backup, and always asks first — a
+// restore replaces the list, it never merges.
+async function refreshBackupList() {
+  const list = $("backup-list");
+  const empty = $("backup-empty");
+  if (!list) return;
+  list.innerHTML = "";
+  let backups = [];
+  try { backups = await invoke("list_backups", {}); } catch (_) { backups = []; }
+  if (empty) empty.hidden = backups.length > 0;
+  for (const b of backups) {
+    const row = document.createElement("div");
+    row.className = "template-row";
+    const text = document.createElement("div");
+    text.className = "template-row-text";
+    const name = document.createElement("div");
+    name.className = "template-row-name";
+    name.textContent = b.date || b.name;
+    text.appendChild(name);
+    const s = document.createElement("div");
+    s.className = "template-row-summary";
+    const size = b.size_bytes >= 1024 ? `${(b.size_bytes / 1024).toFixed(1)} KB` : `${b.size_bytes} B`;
+    const count = b.task_count === null || b.task_count === undefined ? "?" : b.task_count;
+    s.textContent = `${count} task${count === 1 ? "" : "s"} · ${size} · ${b.name}`;
+    text.appendChild(s);
+    row.appendChild(text);
+    const btn = document.createElement("button");
+    btn.className = "btn btn-ghost btn-small";
+    btn.type = "button";
+    btn.textContent = "Restore";
+    btn.addEventListener("click", () => restoreBackup(b.name));
+    row.appendChild(btn);
+    list.appendChild(row);
+  }
+}
+
+async function restoreBackup(name) {
+  if (!window.confirm("Restore this backup? Your current tasks will be saved as a safety backup first, then replaced by the backup.")) return;
+  try {
+    const before = tasks.length;
+    tasks = await invoke("restore_backup", { name });
+    const note = $("export-note");
+    note.hidden = false;
+    note.textContent = `Restored ${tasks.length} task${tasks.length === 1 ? "" : "s"} from ${name} (had ${before}). Your previous tasks were saved as a safety backup.`;
+    render();
+    refreshBackupList();
   } catch (e) { alert(String(e)); }
 }
 
@@ -3862,6 +3917,11 @@ function mockStore() {
       tracked_today_date: null, tracked_today_seconds: 0,
     },
     views: [],
+    // Two sample backups, so the Settings list has something to show.
+    backups: [
+      { name: "tasks-2026-12-06-093015.json", date: "2026-12-06", size_bytes: 1840, task_count: 4 },
+      { name: "tasks-2026-12-05-091122.json", date: "2026-12-05", size_bytes: 1712, task_count: 3 },
+    ],
     // One sample template, so the menu has something to show.
     templates: [
       {
@@ -4055,6 +4115,22 @@ async function mockInvoke(cmd, args) {
       return ok(null);
     case "export_tasks":
       return ok("/home/youss/.local/share/todo-app/tasks-export.json");
+    case "list_backups":
+      return ok(m.backups || []);
+    case "restore_backup": {
+      // Mock: a restore replaces the list with one sample task, the
+      // way a backup from another day would.
+      m.tasks = [
+        {
+          title: "Restored task", description: "", due: null, priority: "Medium",
+          category: "Work", done: false, doing: false, archived: false,
+          reminder: null, recurrence: "None", estimate_minutes: null,
+          tags: [], subtasks: [], attachments: [], completed_at: null,
+          tracked_seconds: 0, tracking_since: null,
+        },
+      ];
+      return ok(m.tasks);
+    }
     case "import_tasks": {
       // Mock: pretend the picked file holds one task, and add it.
       m.tasks.push({
