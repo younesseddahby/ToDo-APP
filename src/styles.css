@@ -762,7 +762,8 @@ dialog::backdrop { background: rgba(23, 26, 33, 0.45); }
   padding: 10px 12px; background: var(--paper); outline: none; font-size: 15px; color: var(--ink);
 }
 .palette-input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); background: var(--card); }
-.palette-results { margin-top: 8px; display: flex; flex-direction: column; }
+.palette-results { margin-top: 8px; display: flex; flex-direction: column; max-height: min(52vh, 440px); overflow-y: auto; }
+.palette-section { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); padding: 8px 10px 2px; }
 .palette-row {
   display: flex; align-items: baseline; gap: 10px; text-align: left;
   border: 0; background: transparent; cursor: pointer; padding: 9px 10px;

@@ -366,10 +366,10 @@
 
   <!-- ============ Quick search (Ctrl+K) ============ -->
   <div class="palette-backdrop" id="palette-backdrop" hidden>
-    <div class="palette" role="dialog" aria-label="Search tasks">
-      <input class="palette-input" id="palette-input" type="text" placeholder="Search tasks — title, description, #tag..." aria-label="Search tasks" autocomplete="off">
+    <div class="palette" role="dialog" aria-label="Search tasks and commands">
+      <input class="palette-input" id="palette-input" type="text" placeholder="Search tasks or type a command…" aria-label="Search tasks and commands" autocomplete="off">
       <div class="palette-results" id="palette-results"></div>
-      <p class="palette-hint">↑↓ to move · Enter to open · Esc to close</p>
+      <p class="palette-hint">↑↓ to move · Enter to run · Esc to close</p>
     </div>
   </div>
 
@@ -4094,10 +4094,11 @@ async function checkForUpdates(loud) {
   }
 }
 
-// ---------- Quick search (Ctrl+K) ----------
+// ---------- Command palette (Ctrl+K) ----------
 // A palette that searches every task — title, description, tags,
-// category — from any view. Picking a result jumps to it in the All
-// view with the search filter set, so the task is right there.
+// category — and runs commands: new task, go to a view, toggle the
+// theme, start focus. Picking a task jumps to it in the All view
+// with the search filter set, so the task is right there.
 let paletteSelected = 0;
 function paletteMatches(q) {
   const query = q.trim().toLowerCase();
@@ -4107,6 +4108,80 @@ function paletteMatches(q) {
     const hay = [task.title, task.description || "", task.category, ...(task.tags || [])].join(" ").toLowerCase();
     return hay.includes(needle);
   }).slice(0, 8);
+}
+// Commands: things the palette can DO, not just find. Each has a
+// label, a short description, words it answers to, and the work it
+// runs. A command may hide itself with `when` — Start focus only
+// shows when there is an open task to focus on.
+const PALETTE_COMMANDS = [
+  {
+    id: "new-task", label: "New task", hint: "Add a task from the keyboard",
+    keys: "new add create task",
+    run() {
+      if (view === "settings" || view === "stats" || view === "review" || view === "habits") setView("today");
+      if (focusIndex !== null) closeFocus();
+      $("new-title").focus();
+    },
+  },
+  {
+    id: "add-habit", label: "Add habit", hint: "Add a daily habit",
+    keys: "habit daily",
+    run() {
+      setView("habits");
+      $("habit-add-title").focus();
+    },
+  },
+  {
+    id: "start-focus", label: "Start focus", hint: "Focus on the top task due today",
+    keys: "focus pomodoro start concentrate",
+    when() { return activeIndexed().some(({ task }) => !task.done); },
+    run() {
+      const due = sortedByPriorityThenDue(todayScope().filter(({ task }) => !task.done));
+      const any = due.length ? due[0]
+        : sortedByPriorityThenDue(activeIndexed().filter(({ task }) => !task.done))[0];
+      if (any) openFocus(any.index);
+    },
+  },
+  {
+    id: "toggle-theme", label: "Toggle theme", hint: "Switch between light and dark",
+    keys: "theme dark light appearance",
+    async run() {
+      const dark = document.documentElement.dataset.theme === "dark";
+      settings = { ...settings, theme: dark ? "Light" : "Dark" };
+      try { await invoke("save_settings", { settings }); applyTheme(); }
+      catch (e) { alert(String(e)); }
+    },
+  },
+  ...[
+    ["today", "Today"], ["upcoming", "Upcoming"], ["overdue", "Overdue"],
+    ["all", "All tasks"], ["completed", "Completed"], ["board", "Board"],
+    ["archive", "Archive"], ["calendar", "Calendar"], ["stats", "Statistics"],
+    ["review", "Weekly review"], ["habits", "Habits"], ["settings", "Settings"],
+  ].map(([name, label]) => ({
+    id: "go-" + name, label: "Go to " + label, hint: "Open the " + label + " view",
+    keys: "go goto view " + label.toLowerCase(),
+    run() { setView(name); },
+  })),
+];
+function paletteCommands(q) {
+  const query = q.trim().toLowerCase();
+  return PALETTE_COMMANDS.filter((c) => {
+    if (c.when && !c.when()) return false;
+    if (!query) return true;
+    return (c.label + " " + c.hint + " " + c.keys).toLowerCase().includes(query);
+  }).slice(0, 8);
+}
+// The palette's rows, commands first, then tasks: { commands, tasks,
+// flat } where flat is the single list the arrow keys walk through.
+function paletteItems(q) {
+  const commands = paletteCommands(q).map((command) => ({ kind: "command", command }));
+  const tasks = paletteMatches(q).map(({ task, index }) => ({ kind: "task", task, index }));
+  return { commands, tasks, flat: [...commands, ...tasks] };
+}
+function runPaletteItem(item) {
+  closePalette();
+  if (item.kind === "command") item.command.run();
+  else jumpToTask(item.index);
 }
 function openPalette() {
   $("palette-backdrop").hidden = false;
@@ -4119,35 +4194,53 @@ function closePalette() {
   $("palette-backdrop").hidden = true;
   $("palette-input").value = "";
 }
+function paletteRow(item, flatIndex) {
+  const row = document.createElement("button");
+  row.type = "button";
+  row.className = "palette-row" + (flatIndex === paletteSelected ? " selected" : "");
+  const t = document.createElement("span");
+  t.className = "palette-title";
+  const meta = document.createElement("span");
+  meta.className = "palette-meta";
+  if (item.kind === "command") {
+    t.textContent = item.command.label;
+    meta.textContent = item.command.hint;
+  } else {
+    t.textContent = item.task.title;
+    meta.textContent = [item.task.category, item.task.due ? fmtDay(item.task.due) : "", item.task.done ? "Done" : ""].filter(Boolean).join(" · ");
+  }
+  row.appendChild(t);
+  row.appendChild(meta);
+  row.addEventListener("click", () => runPaletteItem(item));
+  return row;
+}
 function renderPaletteResults() {
   const q = $("palette-input").value;
   const box = $("palette-results");
   box.innerHTML = "";
-  const matches = paletteMatches(q);
-  if (!q.trim()) {
-    box.innerHTML = `<p class="palette-empty">Type to search all your tasks.</p>`;
+  const { commands, tasks, flat } = paletteItems(q);
+  if (!flat.length) {
+    box.innerHTML = q.trim()
+      ? `<p class="palette-empty">Nothing matches "${esc(q)}".</p>`
+      : `<p class="palette-empty">Type to search all your tasks.</p>`;
     return;
   }
-  if (!matches.length) {
-    box.innerHTML = `<p class="palette-empty">No task matches "${esc(q)}".</p>`;
-    return;
+  paletteSelected = Math.max(0, Math.min(paletteSelected, flat.length - 1));
+  let at = 0;
+  const section = (label) => {
+    const h = document.createElement("div");
+    h.className = "palette-section";
+    h.textContent = label;
+    box.appendChild(h);
+  };
+  if (commands.length) {
+    section("Commands");
+    for (const item of commands) box.appendChild(paletteRow(item, at++));
   }
-  paletteSelected = Math.max(0, Math.min(paletteSelected, matches.length - 1));
-  matches.forEach(({ task, index }, i) => {
-    const row = document.createElement("button");
-    row.type = "button";
-    row.className = "palette-row" + (i === paletteSelected ? " selected" : "");
-    const t = document.createElement("span");
-    t.className = "palette-title";
-    t.textContent = task.title;
-    row.appendChild(t);
-    const meta = document.createElement("span");
-    meta.className = "palette-meta";
-    meta.textContent = [task.category, task.due ? fmtDay(task.due) : "", task.done ? "Done" : ""].filter(Boolean).join(" · ");
-    row.appendChild(meta);
-    row.addEventListener("click", () => jumpToTask(index));
-    box.appendChild(row);
-  });
+  if (tasks.length) {
+    section("Tasks");
+    for (const item of tasks) box.appendChild(paletteRow(item, at++));
+  }
 }
 function jumpToTask(index) {
   const task = tasks[index];
@@ -4759,8 +4852,8 @@ function init() {
     else if (e.key === "ArrowUp") { e.preventDefault(); paletteSelected = Math.max(paletteSelected - 1, 0); renderPaletteResults(); }
     else if (e.key === "Enter") {
       e.preventDefault();
-      const m = paletteMatches($("palette-input").value);
-      if (m[paletteSelected]) jumpToTask(m[paletteSelected].index);
+      const item = paletteItems($("palette-input").value).flat[paletteSelected];
+      if (item) runPaletteItem(item);
     }
   });
   $("palette-backdrop").addEventListener("click", (e) => {
