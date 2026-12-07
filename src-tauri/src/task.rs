@@ -372,6 +372,23 @@ pub struct Task {
     pub reminder_fired: bool,
     #[serde(default)]
     pub recurrence: Recurrence,
+    // Repeat from the day the task is finished, instead of from its
+    // old due date — so a task done late repeats from today, not
+    // from a date already past. Old files have no such field, so
+    // they keep the old from-due-date behaviour.
+    #[serde(default)]
+    pub recur_from_completion: bool,
+    // Skip occurrences that are already past: when the next due date
+    // would be today or earlier, keep moving it forward by whole
+    // intervals until it is after today — today itself is already
+    // covered by the completion that just happened.
+    #[serde(default)]
+    pub recur_skip_missed: bool,
+    // The last day a repeat may fall on. Once the next due date
+    // would be past this day, the task stops repeating. None means
+    // it repeats for ever.
+    #[serde(default)]
+    pub recur_end: Option<NaiveDate>,
     #[serde(default)]
     pub subtasks: Vec<SubTask>,
     // The day the task was completed, as a local date. Set when the
@@ -428,6 +445,9 @@ impl Task {
             reminder,
             reminder_fired: false,
             recurrence,
+            recur_from_completion: false,
+            recur_skip_missed: false,
+            recur_end: None,
             subtasks: Vec::new(),
             completed_at: None,
             estimate_minutes: None,
@@ -534,21 +554,52 @@ impl Task {
     }
 
     // The next occurrence of this task, for when it is ticked done.
-    // Returns None when the task does not repeat. The new task is a
-    // fresh copy: not done, due date moved forward by one interval,
+    // Returns None when the task does not repeat, or when the next
+    // due date would fall past its repeat-until day. The new task is
+    // a fresh copy: not done, due date moved forward by one interval,
     // reminder moved forward the same way, sub-tasks reset to undone,
     // and no completion date (it has not been done yet). The
-    // completed task itself is left as it is.
+    // completed task itself is left as it is. The repeat options
+    // carry over, so the chain keeps the same rules.
     pub fn next_occurrence(&self, today: NaiveDate) -> Option<Task> {
         if self.recurrence == Recurrence::None {
             return None;
         }
-        let base_due = self.due.unwrap_or(today);
-        let next_due = self.recurrence.advance_date(base_due)?;
-        let next_reminder = match self.reminder {
+        // From the completion day when asked, else from the old due
+        // date (or today when there is none).
+        let base_due = if self.recur_from_completion {
+            today
+        } else {
+            self.due.unwrap_or(today)
+        };
+        let mut next_due = self.recurrence.advance_date(base_due)?;
+        let mut next_reminder = match self.reminder {
             Some(dt) => self.recurrence.advance_datetime(dt),
             None => None,
         };
+        // Skip missed occurrences: keep moving forward by whole
+        // intervals until the next due date is after today. Today
+        // itself is covered by the completion that just happened, so
+        // a next occurrence due today would ask for the task twice
+        // in one day. The reminder follows the same way, so a stale
+        // reminder from a missed occurrence never fires at once.
+        if self.recur_skip_missed {
+            while next_due <= today {
+                next_due = self.recurrence.advance_date(next_due)?;
+            }
+            while let Some(dt) = next_reminder {
+                if dt.date() > today {
+                    break;
+                }
+                next_reminder = self.recurrence.advance_datetime(dt);
+            }
+        }
+        // Past the repeat-until day, the task stops repeating.
+        if let Some(end) = self.recur_end {
+            if next_due > end {
+                return None;
+            }
+        }
         Some(Task {
             title: self.title.clone(),
             done: false,
@@ -566,6 +617,9 @@ impl Task {
             reminder: next_reminder,
             reminder_fired: false,
             recurrence: self.recurrence,
+            recur_from_completion: self.recur_from_completion,
+            recur_skip_missed: self.recur_skip_missed,
+            recur_end: self.recur_end,
             subtasks: self
                 .subtasks
                 .iter()
@@ -1372,6 +1426,9 @@ pub fn tasks_from_csv(text: &str) -> (Vec<Task>, usize) {
             reminder: None,
             reminder_fired: false,
             recurrence: Recurrence::None,
+            recur_from_completion: false,
+            recur_skip_missed: false,
+            recur_end: None,
             subtasks: Vec::new(),
             completed_at,
             estimate_minutes: parse_csv_estimate(&col(row, "estimate (minutes)"))
@@ -1643,6 +1700,169 @@ mod tests {
             Recurrence::None,
         );
         assert!(task.next_occurrence(today).is_none());
+    }
+
+    #[test]
+    fn next_occurrence_from_completion_date() {
+        let day = |y: i32, m: u32, d: u32| NaiveDate::from_ymd_opt(y, m, d).unwrap();
+        // Daily, due 1 Dec, finished 5 Dec: the next one is 6 Dec —
+        // counted from the finish, not from the old due date.
+        let mut task = Task::new(
+            "Water the plants".to_string(),
+            Some(day(2026, 12, 1)),
+            Priority::Low,
+            "Personal".to_string(),
+            None,
+            Recurrence::Daily,
+        );
+        task.recur_from_completion = true;
+        let next = task.next_occurrence(day(2026, 12, 5)).unwrap();
+        assert_eq!(next.due, Some(day(2026, 12, 6)));
+        // Weekly and monthly count from the finish the same way.
+        task.recurrence = Recurrence::Weekly;
+        assert_eq!(
+            task.next_occurrence(day(2026, 12, 5)).unwrap().due,
+            Some(day(2026, 12, 12))
+        );
+        task.recurrence = Recurrence::Monthly;
+        assert_eq!(
+            task.next_occurrence(day(2026, 12, 5)).unwrap().due,
+            Some(day(2027, 1, 5))
+        );
+    }
+
+    #[test]
+    fn next_occurrence_skip_missed_jumps_past() {
+        let day = |y: i32, m: u32, d: u32| NaiveDate::from_ymd_opt(y, m, d).unwrap();
+        // Daily, due 1 Dec, finished 5 Dec: 2, 3, 4 and 5 Dec are
+        // already past, so the next one is 6 Dec.
+        let mut task = Task::new(
+            "Water the plants".to_string(),
+            Some(day(2026, 12, 1)),
+            Priority::Low,
+            "Personal".to_string(),
+            None,
+            Recurrence::Daily,
+        );
+        task.recur_skip_missed = true;
+        let next = task.next_occurrence(day(2026, 12, 5)).unwrap();
+        assert_eq!(next.due, Some(day(2026, 12, 6)));
+        // Weekly, due 1 Dec, finished 20 Dec: 8 and 15 Dec are past,
+        // so the next one is 22 Dec.
+        task.recurrence = Recurrence::Weekly;
+        assert_eq!(
+            task.next_occurrence(day(2026, 12, 20)).unwrap().due,
+            Some(day(2026, 12, 22))
+        );
+        // Monthly, due 1 Nov, finished 20 Dec: 1 Dec is past, so the
+        // next one is 1 Jan.
+        task.recurrence = Recurrence::Monthly;
+        task.due = Some(day(2026, 11, 1));
+        assert_eq!(
+            task.next_occurrence(day(2026, 12, 20)).unwrap().due,
+            Some(day(2027, 1, 1))
+        );
+    }
+
+    #[test]
+    fn next_occurrence_without_skip_missed_keeps_old_date() {
+        // The default is the old behaviour: a daily task due 1 Dec,
+        // finished 5 Dec, repeats on 2 Dec — even though that is
+        // already past. Skipping is opt-in, never a surprise.
+        let day = |y: i32, m: u32, d: u32| NaiveDate::from_ymd_opt(y, m, d).unwrap();
+        let task = Task::new(
+            "Water the plants".to_string(),
+            Some(day(2026, 12, 1)),
+            Priority::Low,
+            "Personal".to_string(),
+            None,
+            Recurrence::Daily,
+        );
+        let next = task.next_occurrence(day(2026, 12, 5)).unwrap();
+        assert_eq!(next.due, Some(day(2026, 12, 2)));
+    }
+
+    #[test]
+    fn next_occurrence_stops_at_end_date() {
+        let day = |y: i32, m: u32, d: u32| NaiveDate::from_ymd_opt(y, m, d).unwrap();
+        let mut task = Task::new(
+            "Water the plants".to_string(),
+            Some(day(2026, 12, 5)),
+            Priority::Low,
+            "Personal".to_string(),
+            None,
+            Recurrence::Daily,
+        );
+        // The next one falls on the end day itself: it still happens.
+        task.recur_end = Some(day(2026, 12, 6));
+        assert_eq!(
+            task.next_occurrence(day(2026, 12, 5)).unwrap().due,
+            Some(day(2026, 12, 6))
+        );
+        // Past the end day, the task stops repeating.
+        task.recur_end = Some(day(2026, 12, 5));
+        assert!(task.next_occurrence(day(2026, 12, 5)).is_none());
+        // The end day also stops a repeat counted from completion.
+        task.recur_from_completion = true;
+        task.recur_end = Some(day(2026, 12, 5));
+        assert!(task.next_occurrence(day(2026, 12, 5)).is_none());
+    }
+
+    #[test]
+    fn next_occurrence_carries_repeat_options() {
+        let day = |y: i32, m: u32, d: u32| NaiveDate::from_ymd_opt(y, m, d).unwrap();
+        let mut task = Task::new(
+            "Water the plants".to_string(),
+            Some(day(2026, 12, 1)),
+            Priority::Low,
+            "Personal".to_string(),
+            None,
+            Recurrence::Daily,
+        );
+        task.recur_from_completion = true;
+        task.recur_skip_missed = true;
+        task.recur_end = Some(day(2026, 12, 31));
+        let next = task.next_occurrence(day(2026, 12, 5)).unwrap();
+        // The chain keeps the same rules — otherwise the second
+        // occurrence would silently fall back to the old behaviour.
+        assert!(next.recur_from_completion);
+        assert!(next.recur_skip_missed);
+        assert_eq!(next.recur_end, Some(day(2026, 12, 31)));
+    }
+
+    #[test]
+    fn next_occurrence_skip_missed_moves_reminder_too() {
+        let day = |y: i32, m: u32, d: u32| NaiveDate::from_ymd_opt(y, m, d).unwrap();
+        // Reminder 1 Dec 08:00, daily, finished 5 Dec with skipping:
+        // the reminder lands on 6 Dec 08:00, not 2 Dec — a stale
+        // reminder must never fire the moment the app opens.
+        let mut task = Task::new(
+            "Water the plants".to_string(),
+            Some(day(2026, 12, 1)),
+            Priority::Low,
+            "Personal".to_string(),
+            Some(day(2026, 12, 1).and_hms_opt(8, 0, 0).unwrap()),
+            Recurrence::Daily,
+        );
+        task.recur_skip_missed = true;
+        let next = task.next_occurrence(day(2026, 12, 5)).unwrap();
+        assert_eq!(next.due, Some(day(2026, 12, 6)));
+        assert_eq!(
+            next.reminder,
+            Some(day(2026, 12, 6).and_hms_opt(8, 0, 0).unwrap())
+        );
+    }
+
+    #[test]
+    fn old_file_loads_without_repeat_options() {
+        // A file saved before this feature has no repeat options:
+        // it loads with the old behaviour (from due date, no
+        // skipping, no end day).
+        let json = r#"[{"title": "Water the plants", "done": false, "due": "2026-12-01", "recurrence": "Daily"}]"#;
+        let tasks: Vec<Task> = serde_json::from_str(json).unwrap();
+        assert!(!tasks[0].recur_from_completion);
+        assert!(!tasks[0].recur_skip_missed);
+        assert_eq!(tasks[0].recur_end, None);
     }
 
     #[test]

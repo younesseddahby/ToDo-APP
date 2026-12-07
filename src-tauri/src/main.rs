@@ -94,6 +94,20 @@ struct NewTaskInput {
     description: String,
     reminder: String,
     recurrence: Recurrence,
+    // Repeat from the day the task is finished, instead of from its
+    // old due date. The page sends `recurFromCompletion`; absent
+    // means the old from-due-date behaviour.
+    #[serde(default)]
+    recur_from_completion: bool,
+    // Skip occurrences that are already past. The page sends
+    // `recurSkipMissed`; absent means no skipping.
+    #[serde(default)]
+    recur_skip_missed: bool,
+    // The last day a repeat may fall on, as YYYY-MM-DD. The page
+    // sends `recurEnd`; "" means it repeats for ever. Parsed in
+    // `add_task` like the due date.
+    #[serde(default)]
+    recur_end: String,
     // How long the task takes, in minutes. The page sends
     // `estimateMinutes`; absent or null means "no estimate".
     // Validated in `add_task` (1..=1440 minutes).
@@ -139,6 +153,8 @@ fn add_task(state: State<'_, SharedState>, input: NewTaskInput) -> Result<Vec<Ta
         .map_err(|_| "Use YYYY-MM-DD HH:MM for the reminder.".to_string())?;
     let estimate = task::validate_estimate_minutes(input.estimate_minutes)
         .map_err(|_| "Estimate must be between 1 and 1440 minutes.".to_string())?;
+    let recur_end = parse_due_date(&input.recur_end)
+        .map_err(|_| "Use YYYY-MM-DD for the repeat-until date.".to_string())?;
     let category = if input.category.trim().is_empty() {
         "Other".to_string()
     } else {
@@ -153,6 +169,9 @@ fn add_task(state: State<'_, SharedState>, input: NewTaskInput) -> Result<Vec<Ta
         input.recurrence,
     );
     new_task.description = input.description.trim().to_string();
+    new_task.recur_from_completion = input.recur_from_completion;
+    new_task.recur_skip_missed = input.recur_skip_missed;
+    new_task.recur_end = recur_end;
     new_task.estimate_minutes = estimate;
     new_task.tags = normalize_tags(&input.tags);
     for source in &input.attach_sources {

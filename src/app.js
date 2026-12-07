@@ -2852,6 +2852,9 @@ async function submitAdd(e) {
     description: $("new-description").value,
     reminder: handReminder ? pickerToSpace(handReminder) : parsed.reminder,
     recurrence: $("new-recurrence").value,
+    recurFromCompletion: $("new-recur-from-completion").checked,
+    recurSkipMissed: $("new-recur-skip-missed").checked,
+    recurEnd: $("new-recur-end").value.trim(),
     // The select holds "" for "No estimate"; the backend takes null.
     estimateMinutes: estVal === "" ? null : Number(estVal),
     tags,
@@ -2864,6 +2867,10 @@ async function submitAdd(e) {
     $("new-description").value = "";
     $("new-due").value = "";
     $("new-reminder").value = "";
+    $("new-recur-from-completion").checked = false;
+    $("new-recur-skip-missed").checked = false;
+    $("new-recur-end").value = "";
+    syncRecurOptions("new");
     $("new-estimate").value = "";
     $("new-tags").value = "";
     $("new-custom-category").value = "";
@@ -2939,6 +2946,11 @@ function dateOffset(days) {
   return `${d.getFullYear()}-${m}-${day}`;
 }
 
+// The repeat options only matter when the task actually repeats.
+function syncRecurOptions(prefix) {
+  $(prefix + "-recur-options").hidden = $(prefix + "-recurrence").value === "None";
+}
+
 function openEdit(index) {
   editIndex = index;
   const task = tasks[index];
@@ -2952,6 +2964,10 @@ function openEdit(index) {
   $("edit-category").value = task.category;
   $("edit-reminder").value = isoToPicker(task.reminder);
   $("edit-recurrence").value = task.recurrence;
+  $("edit-recur-from-completion").checked = !!task.recur_from_completion;
+  $("edit-recur-skip-missed").checked = !!task.recur_skip_missed;
+  $("edit-recur-end").value = task.recur_end || "";
+  syncRecurOptions("edit");
   setEstimateSelect($("edit-estimate"), task.estimate_minutes);
   $("edit-tags").value = (task.tags || []).join(", ");
   $("edit-status").value = task.done ? "done" : (task.doing ? "doing" : "todo");
@@ -3064,6 +3080,9 @@ function buildTaskFromEditForm() {
     reminder: pickerToIso($("edit-reminder").value.trim()),
     reminder_fired: old.reminder_fired,
     recurrence: $("edit-recurrence").value,
+    recur_from_completion: $("edit-recur-from-completion").checked,
+    recur_skip_missed: $("edit-recur-skip-missed").checked,
+    recur_end: $("edit-recur-end").value.trim() || null,
     subtasks: editSubtasks,
     // The estimate, or null when the select says "No estimate".
     estimate_minutes: editEst === "" ? null : Number(editEst),
@@ -3519,6 +3538,7 @@ function mockStore() {
         description: "15 minutes, decision-support first: the dashboard is the cockpit. Keep the payroll numbers from November (brute 31 700, nette 26 928,09) on one slide.",
         attachments: [{ stored_name: "deck-notes-1.png", original_name: "deck-notes.png" }],
         reminder: null, reminder_fired: false, recurrence: "None",
+        recur_from_completion: false, recur_skip_missed: false, recur_end: null,
         completed_at: null, estimate_minutes: 45, tags: ["sems"],
         tracked_seconds: 0, tracking_since: null,
         archived: false,
@@ -3533,6 +3553,7 @@ function mockStore() {
         done: false, doing: false, due: d(0), priority: "Medium", category: "Work",
         description: "BD vs SGBD, the 7 functions, Sara's file-based example. The trap: WHERE never filters an aggregate.",
         attachments: [], reminder: null, reminder_fired: false, recurrence: "None",
+        recur_from_completion: false, recur_skip_missed: false, recur_end: null,
         completed_at: null, estimate_minutes: 30, tags: [],
         tracked_seconds: 0, tracking_since: null,
         archived: false,
@@ -3543,6 +3564,7 @@ function mockStore() {
         done: false, doing: false, due: d(0), priority: "Low", category: "Personal",
         description: "Use the green can.",
         attachments: [], reminder: d(0) + "T08:00:00", reminder_fired: false, recurrence: "Daily",
+        recur_from_completion: false, recur_skip_missed: false, recur_end: null,
         completed_at: null, estimate_minutes: null, tags: [],
         tracked_seconds: 0, tracking_since: null,
         archived: false,
@@ -3553,6 +3575,7 @@ function mockStore() {
         done: true, doing: false, due: null, priority: "Low", category: "Personal",
         description: "", attachments: [], reminder: null, reminder_fired: false,
         recurrence: "None", subtasks: [],
+        recur_from_completion: false, recur_skip_missed: false, recur_end: null,
         // Finished today, so the stats have something to show.
         completed_at: d(0), estimate_minutes: null, tags: ["groceries"],
         tracked_seconds: 0, tracking_since: null,
@@ -3627,6 +3650,9 @@ async function mockInvoke(cmd, args) {
         })),
         reminder: inp.reminder.trim() ? inp.reminder.trim().replace(" ", "T") + ":00" : null,
         reminder_fired: false, recurrence: inp.recurrence, subtasks: [],
+        recur_from_completion: !!inp.recurFromCompletion,
+        recur_skip_missed: !!inp.recurSkipMissed,
+        recur_end: inp.recurEnd || null,
         completed_at: null, estimate_minutes: est,
         tracked_seconds: 0, tracking_since: null,
         // Same clean-up as the Rust backend.
@@ -3683,19 +3709,37 @@ async function mockInvoke(cmd, args) {
       // Recurring: the next occurrence is spawned once only, and
       // unticking takes it back — so a task never multiplies from
       // being ticked back and forth. Mirrors the real backend.
+      // The next due date, mirroring the Rust backend: from the
+      // completion day when asked, else from the old due date; skip
+      // missed days when asked; null past the repeat-until day.
       const nextDueFor = (task) => {
-        const base = task.due ? new Date(task.due + "T12:00:00") : new Date();
-        if (task.recurrence === "Daily") base.setDate(base.getDate() + 1);
-        if (task.recurrence === "Weekly") base.setDate(base.getDate() + 7);
-        if (task.recurrence === "Monthly") base.setMonth(base.getMonth() + 1);
-        return base.toISOString().slice(0, 10);
+        const today = todayStr();
+        const base = task.recur_from_completion ? today : (task.due || today);
+        const step = (s) => {
+          const dt = new Date(s + "T12:00:00");
+          if (task.recurrence === "Daily") dt.setDate(dt.getDate() + 1);
+          if (task.recurrence === "Weekly") dt.setDate(dt.getDate() + 7);
+          if (task.recurrence === "Monthly") dt.setMonth(dt.getMonth() + 1);
+          return dt.toISOString().slice(0, 10);
+        };
+        let next = step(base);
+        if (task.recur_skip_missed) {
+          while (next <= today) next = step(next);
+        }
+        if (task.recur_end && next > task.recur_end) return null;
+        return next;
       };
-      const pendingOccurrence = (task) => m.tasks.findIndex((o, i) =>
-        i !== args.index && !o.done && !o.archived
-        && o.title === task.title && o.recurrence === task.recurrence
-        && o.due === nextDueFor(task));
+      const pendingOccurrence = (task) => {
+        const due = nextDueFor(task);
+        if (due === null) return -1;
+        return m.tasks.findIndex((o, i) =>
+          i !== args.index && !o.done && !o.archived
+          && o.title === task.title && o.recurrence === task.recurrence
+          && o.due === due);
+      };
       if (t.done && t.recurrence !== "None") {
-        if (pendingOccurrence(t) === -1) {
+        const due = nextDueFor(t);
+        if (due !== null && pendingOccurrence(t) === -1) {
           const next = JSON.parse(JSON.stringify(t));
           next.done = false;
           // The new occurrence has not been started yet.
@@ -3706,7 +3750,7 @@ async function mockInvoke(cmd, args) {
           next.completed_at = null;
           next.archived = false;
           next.subtasks = next.subtasks.map((s) => ({ title: s.title, done: false }));
-          next.due = nextDueFor(t);
+          next.due = due;
           m.tasks.push(next);
         }
       } else if (!t.done && wasDone && t.recurrence !== "None") {
@@ -3789,6 +3833,7 @@ async function mockInvoke(cmd, args) {
         title: "Imported task", description: "", due: null, priority: "Medium",
         category: "Work", done: false, doing: false, archived: false,
         reminder: null, recurrence: "None", estimate_minutes: null,
+        recur_from_completion: false, recur_skip_missed: false, recur_end: null,
         tags: [], subtasks: [], attachments: [], completed_at: null,
         tracked_seconds: 0, tracking_since: null,
       });
@@ -3800,6 +3845,7 @@ async function mockInvoke(cmd, args) {
         title: "CSV task", description: "", due: null, priority: "Medium",
         category: "Work", done: false, doing: false, archived: false,
         reminder: null, recurrence: "None", estimate_minutes: null,
+        recur_from_completion: false, recur_skip_missed: false, recur_end: null,
         tags: [], subtasks: [], attachments: [], completed_at: null,
         tracked_seconds: 0, tracking_since: null,
       });
@@ -4010,6 +4056,9 @@ function init() {
     $("custom-category-wrap").hidden = $("new-category").value !== "__custom";
     if ($("new-category").value === "__custom") $("new-custom-category").focus();
   });
+  // The repeat options show only when the task actually repeats.
+  $("new-recurrence").addEventListener("change", () => syncRecurOptions("new"));
+  $("edit-recurrence").addEventListener("change", () => syncRecurOptions("edit"));
   $("btn-attach").addEventListener("click", async () => {
     try {
       const path = await invoke("pick_file", {});
