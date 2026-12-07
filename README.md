@@ -1,11 +1,9 @@
 # To Do
 
-A small desktop to-do app. The data model is Rust; the window is a
-web page (HTML, CSS, JavaScript) shown through Tauri — so the UI is a
-real, designed interface instead of a drawn one, and the app stays
-small and fast. Linux only, by choice — the code itself is
-cross-platform, so a Windows or macOS build is one `cargo tauri
-build` away on those machines.
+A small desktop to-do app for Linux, Windows, and macOS. The data
+model is Rust; the window is a web page (HTML, CSS, JavaScript)
+shown through Tauri — so the UI is a real, designed interface
+instead of a drawn one, and the app stays small and fast.
 
 ![Today view](docs/screenshots/today.png)
 ![Kanban board](docs/screenshots/board.png)
