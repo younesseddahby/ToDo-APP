@@ -738,6 +738,146 @@ function renderStatsView() {
   `;
 }
 
+// ---------- Weekly review ----------
+// A calendar week, Monday to Sunday. dayNumber() counts days since
+// the epoch in UTC, so the Monday math stays free of DST edges.
+function weekMondayNum(dayNum) {
+  const wd = new Date(dayNum * 86400000).getUTCDay(); // 0 = Sunday
+  return dayNum - ((wd + 6) % 7);
+}
+function dayStrFromNum(dayNum) {
+  return new Date(dayNum * 86400000).toISOString().slice(0, 10);
+}
+const WD_SHORT = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+function weekdayShort(dateStr) {
+  return WD_SHORT[new Date(dateStr + "T12:00:00").getDay()];
+}
+// Which week the review shows: 0 is the current week, -1 last week,
+// and so on. Future weeks are never offered.
+let reviewWeekOffset = 0;
+// The 7 dates (Monday to Sunday) of the week `offset` weeks from now.
+function reviewWeekDates(offset) {
+  const monday = weekMondayNum(dayNumber(todayStr())) + offset * 7;
+  const days = [];
+  for (let i = 0; i < 7; i++) days.push(dayStrFromNum(monday + i));
+  return days;
+}
+function renderReviewView() {
+  const box = $("view-review");
+  const counts = completionCounts();
+  const week = reviewWeekDates(reviewWeekOffset);
+  const prevWeek = reviewWeekDates(reviewWeekOffset - 1);
+  const inWeek = (ds) => week.includes(ds);
+  const doneIn = (days) => days.reduce((n, ds) => n + (counts[ds] || 0), 0);
+  const doneWeek = doneIn(week);
+  const donePrev = doneIn(prevWeek);
+  const streak = computeStreak(counts);
+  const best = computeBestStreak(counts);
+  // Finished tasks this week: the category rows and the tracked time.
+  const finished = tasks.filter((t) => t.done && t.completed_at && inWeek(t.completed_at));
+  const trackedSecs = finished.reduce((n, t) => n + (t.tracked_seconds || 0), 0);
+  // Completions per category this week, most first.
+  const byCat = {};
+  for (const t of finished) {
+    const name = (t.category || "Other").trim() || "Other";
+    byCat[name] = (byCat[name] || 0) + 1;
+  }
+  const cats = Object.entries(byCat).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  // Carried over: still open, due on or before the end of this week.
+  const endOfWeek = week[6];
+  const carried = tasks
+    .filter((t) => !t.done && !t.archived && t.due && t.due <= endOfWeek)
+    .sort((a, b) => (a.due < b.due ? -1 : a.due > b.due ? 1 : 0));
+  // Due next week: open tasks due in the 7 days after this week.
+  const nextWeek = reviewWeekDates(reviewWeekOffset + 1);
+  const dueNext = tasks
+    .filter((t) => !t.done && !t.archived && t.due && nextWeek.includes(t.due))
+    .sort((a, b) => (a.due < b.due ? -1 : a.due > b.due ? 1 : 0));
+
+  const delta = doneWeek - donePrev;
+  const deltaNote = delta === 0
+    ? "Same as last week"
+    : `${delta > 0 ? "+" : ""}${delta} vs last week`;
+  const range = `${weekdayShort(week[0])} ${fmtDay(week[0])} – ${weekdayShort(week[6])} ${fmtDay(week[6])}`;
+  const today = todayStr();
+
+  // One bar row per day, Monday first; today gets a "· today" tag.
+  const topPace = Math.max(1, ...week.map((ds) => counts[ds] || 0));
+  const dayRows = week.map((ds) => {
+    const value = counts[ds] || 0;
+    const label = weekdayShort(ds) + (ds === today ? " · today" : "");
+    return `<div class="stats-bar-row">
+      <span>${esc(label)}</span>
+      <div class="bar"><i style="width:${Math.round((value / topPace) * 100)}%"></i></div>
+      <b>${value}</b>
+    </div>`;
+  }).join("");
+
+  const catRows = cats.slice(0, 5).map(([name, n]) => `<div class="stats-list-row">
+      <span class="name"><i class="dot" style="background:${catColor(name)}"></i>${esc(name)}</span>
+      <span class="num">${n} done</span>
+    </div>`).join("");
+  const moreCats = cats.length > 5 ? `<p class="stats-sub">+${cats.length - 5} more list${cats.length - 5 === 1 ? "" : "s"}</p>` : "";
+
+  const taskRows = (list) => list.slice(0, 5).map((t) => `<div class="stats-list-row">
+      <span class="name">${esc(t.title)}</span>
+      <span class="num">${t.due ? esc(fmtDay(t.due)) : ""}</span>
+    </div>`).join("");
+  const moreRows = (list) => list.length > 5 ? `<p class="stats-sub">+${list.length - 5} more</p>` : "";
+
+  box.innerHTML = `
+    <div class="review-nav">
+      <button class="cal-nav-btn" id="review-prev" type="button">‹ Previous week</button>
+      ${reviewWeekOffset < 0 ? `<button class="cal-nav-btn" id="review-this" type="button">This week</button>` : ""}
+      <span class="stats-range">${esc(range)}</span>
+    </div>
+
+    <div class="stats-kpis">
+      ${statKpi("Done this week", doneWeek, deltaNote)}
+      ${statKpi("Current streak", streak, best ? `best is ${best} day${best === 1 ? "" : "s"}` : "no history yet")}
+      ${statKpi("Time tracked", fmtSeconds(trackedSecs), "on this week's finished tasks")}
+      ${statKpi("Still open", carried.length, carried.length ? "due this week or overdue" : "nothing carried over")}
+    </div>
+
+    <div class="stats-panels">
+      <section class="settings-card stats-activity">
+        <div class="stats-card-head">
+          <h2>This week</h2>
+          <span class="stats-range">${esc(range)}</span>
+        </div>
+        <p class="stats-sub">${doneWeek === 0
+          ? "Nothing finished this week yet."
+          : `${doneWeek} task${doneWeek === 1 ? "" : "s"} finished this week.`}</p>
+        <div class="stats-bars">${dayRows}</div>
+      </section>
+
+      <section class="settings-card">
+        <h2>By list</h2>
+        ${catRows ? `<div class="stats-list">${catRows}</div>${moreCats}` : '<p class="stats-sub">No completions this week yet.</p>'}
+      </section>
+    </div>
+
+    <div class="stats-bottom">
+      <section class="settings-card">
+        <h2>Carried over</h2>
+        ${carried.length ? `<div class="stats-list">${taskRows(carried)}</div>${moreRows(carried)}` : '<p class="stats-sub">Nothing carried over — everything due is done.</p>'}
+      </section>
+
+      <section class="settings-card">
+        <h2>Due next week</h2>
+        ${dueNext.length ? `<div class="stats-list">${taskRows(dueNext)}</div>${moreRows(dueNext)}` : '<p class="stats-sub">Nothing due next week yet.</p>'}
+      </section>
+    </div>
+
+    <p class="stats-foot">Counts include archived tasks. Deleting a task also removes its history.</p>
+  `;
+  // The buttons re-render the whole page (not just this view) so the
+  // header line stays in sync with the week being shown.
+  $("review-prev").addEventListener("click", () => { reviewWeekOffset--; render(); });
+  const thisBtn = $("review-this");
+  if (thisBtn) thisBtn.addEventListener("click", () => { reviewWeekOffset = 0; render(); });
+}
+
 // ---------- Theme ----------
 // The system theme is a nice-to-have: never let it break the whole
 // page if the webview does not offer matchMedia.
@@ -1089,6 +1229,15 @@ function renderHeader() {
       ? "Finish a task and the numbers start here."
       : `${allDone} task${allDone === 1 ? "" : "s"} finished so far, archive included.`;
     prog.hidden = true;
+  } else if (view === "review") {
+    head.textContent = "Weekly review";
+    const counts = completionCounts();
+    const doneWeek = reviewWeekDates(reviewWeekOffset)
+      .reduce((n, ds) => n + (counts[ds] || 0), 0);
+    sub.textContent = doneWeek === 0
+      ? "Nothing finished this week yet — finish one task and it shows up here."
+      : `${doneWeek} task${doneWeek === 1 ? "" : "s"} finished this week.`;
+    prog.hidden = true;
   }
   // Day load: only on the Today view, and only when at least one
   // task today carries an estimate. It is re-rendered with every
@@ -1113,6 +1262,7 @@ function renderActiveView() {
   $("view-archive").hidden = view !== "archive";
   $("view-calendar").hidden = view !== "calendar";
   $("view-stats").hidden = view !== "stats";
+  $("view-review").hidden = view !== "review";
   $("view-tasks-shell").hidden = view === "settings";
   $("view-settings").hidden = view !== "settings";
   // The add card only belongs on the list views — adding a task from
@@ -1128,6 +1278,7 @@ function renderActiveView() {
   else if (view === "archive") renderArchive();
   else if (view === "calendar") renderCalendar();
   else if (view === "stats") renderStatsView();
+  else if (view === "review") renderReviewView();
   else if (view === "settings") renderSettings();
 }
 
@@ -3720,7 +3871,7 @@ async function mockInvoke(cmd, args) {
     case "save_view": {
       const v = args.view;
       if (!v.name || !v.name.trim()) fail("Give the view a name.");
-      if (!["today", "upcoming", "overdue", "all", "completed", "board", "archive", "calendar", "stats"].includes(v.view)) fail("That view does not exist.");
+      if (!["today", "upcoming", "overdue", "all", "completed", "board", "archive", "calendar", "stats", "review"].includes(v.view)) fail("That view does not exist.");
       if (!["all", "active", "done"].includes(v.filter)) fail("That filter does not exist.");
       m.views = m.views || [];
       const clean = {
@@ -3832,7 +3983,7 @@ function init() {
     }
     if (e.key === "n") {
       e.preventDefault();
-      if (view === "settings" || view === "stats") setView("today");
+      if (view === "settings" || view === "stats" || view === "review") setView("today");
       if (focusIndex !== null) closeFocus();
       $("new-title").focus();
     }
@@ -3914,7 +4065,7 @@ function init() {
   if (hasTauri && window.__TAURI__ && window.__TAURI__.event
       && typeof window.__TAURI__.event.listen === "function") {
     window.__TAURI__.event.listen("quick-add", () => {
-      if (view === "settings" || view === "stats") setView("today");
+      if (view === "settings" || view === "stats" || view === "review") setView("today");
       if (focusIndex !== null) closeFocus();
       $("new-title").focus();
     }).catch(() => { /* the event is optional */ });

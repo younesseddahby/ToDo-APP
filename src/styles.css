@@ -523,6 +523,7 @@ textarea.field-input { resize: vertical; min-height: 52px; line-height: 1.45; }
 
 /* ---------- Statistics ---------- */
 .stats-view { display: flex; flex-direction: column; gap: 14px; }
+.review-nav { display: flex; align-items: center; gap: 10px; }
 .stats-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
 .stat-kpi {
   background: var(--card); border: 1px solid var(--border); border-radius: var(--radius);
