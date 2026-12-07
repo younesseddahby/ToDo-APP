@@ -181,6 +181,10 @@ pub struct Settings {
     pub tracked_today_date: Option<String>,
     #[serde(default)]
     pub tracked_today_seconds: u64,
+    // A custom accent colour, as #rrggbb. Empty means the built-in
+    // teal. Old files have no such field, so they keep the teal.
+    #[serde(default)]
+    pub accent_color: String,
 }
 
 fn default_true() -> bool {
@@ -207,6 +211,7 @@ impl Default for Settings {
             auto_check_updates: true,
             tracked_today_date: None,
             tracked_today_seconds: 0,
+            accent_color: String::new(),
         }
     }
 }
@@ -2554,6 +2559,8 @@ mod tests {
         assert!(s.auto_check_updates);
         assert_eq!(s.tracked_today_date, None);
         assert_eq!(s.tracked_today_seconds, 0);
+        // No custom accent: the built-in teal applies.
+        assert_eq!(s.accent_color, "");
     }
 
     #[test]
@@ -2590,6 +2597,7 @@ mod tests {
         s.auto_check_updates = false;
         s.tracked_today_date = Some("2026-12-03".to_string());
         s.tracked_today_seconds = 5400;
+        s.accent_color = "#9a6b00".to_string();
         let back = Settings::from_json(&s.to_json());
         assert_eq!(back, s);
     }
@@ -2607,6 +2615,8 @@ mod tests {
         assert!(s.auto_check_updates);
         assert_eq!(s.tracked_today_date, None);
         assert_eq!(s.tracked_today_seconds, 0);
+        // And no custom accent: the built-in teal applies.
+        assert_eq!(s.accent_color, "");
     }
 
     #[test]

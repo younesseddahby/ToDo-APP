@@ -463,6 +463,42 @@ fn attachment_thumbnail(stored_name: String) -> Result<String, String> {
     ))
 }
 
+// The full image for an attachment, as a base64 data URL, for the
+// in-app preview. Large photos are refused — the preview is a
+// nicety, and the original still opens with the system viewer.
+// Only image files are previewed; anything else is opened by name.
+#[tauri::command]
+fn attachment_image(stored_name: String) -> Result<String, String> {
+    let Some(path) = attachment_path(&stored_name) else {
+        return Err("That attachment cannot be read.".to_string());
+    };
+    const MAX_PREVIEW_BYTES: u64 = 8 * 1024 * 1024;
+    let meta = std::fs::metadata(&path).map_err(|_| "That attachment cannot be read.".to_string())?;
+    if meta.len() > MAX_PREVIEW_BYTES {
+        return Err("That photo is too large to preview — open it instead.".to_string());
+    }
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let mime = match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "bmp" => "image/bmp",
+        _ => return Err("Not an image.".to_string()),
+    };
+    let bytes = std::fs::read(&path).map_err(|_| "That attachment cannot be read.".to_string())?;
+    use base64::Engine;
+    Ok(format!(
+        "data:{};base64,{}",
+        mime,
+        base64::engine::general_purpose::STANDARD.encode(&bytes)
+    ))
+}
+
 #[tauri::command]
 fn save_settings(state: State<'_, SharedState>, settings: Settings) -> Result<(), String> {
     let mut state = state.lock().unwrap();
@@ -958,6 +994,7 @@ fn main() {
             remove_attachment,
             open_attachment,
             attachment_thumbnail,
+            attachment_image,
             save_settings,
             export_tasks,
             import_tasks,

@@ -268,6 +268,20 @@
           </select>
         </label>
         <label class="field">
+          <span class="field-label">Accent colour</span>
+          <span class="accent-row">
+            <input class="accent-input" id="set-accent" type="color" value="#0f766e" aria-label="Accent colour">
+            <span class="accent-swatches" id="accent-swatches">
+              <button type="button" data-color="#0f766e" style="background:#0f766e" title="Teal (default)" aria-label="Teal accent"></button>
+              <button type="button" data-color="#9a6b00" style="background:#9a6b00" title="Amber" aria-label="Amber accent"></button>
+              <button type="button" data-color="#4f46e5" style="background:#4f46e5" title="Indigo" aria-label="Indigo accent"></button>
+              <button type="button" data-color="#be123c" style="background:#be123c" title="Rose" aria-label="Rose accent"></button>
+              <button type="button" data-color="#15803d" style="background:#15803d" title="Green" aria-label="Green accent"></button>
+            </span>
+            <button class="btn btn-ghost btn-small" id="accent-reset" type="button">Default</button>
+          </span>
+        </label>
+        <label class="field">
           <span class="field-label">Default priority</span>
           <select class="field-input" id="set-default-priority">
             <option value="High">High</option>
@@ -370,6 +384,18 @@
       <input class="palette-input" id="palette-input" type="text" placeholder="Search tasks or type a command…" aria-label="Search tasks and commands" autocomplete="off">
       <div class="palette-results" id="palette-results"></div>
       <p class="palette-hint">↑↓ to move · Enter to run · Esc to close</p>
+    </div>
+  </div>
+
+  <!-- Photo preview: the full image for an attachment. -->
+  <div class="preview-backdrop" id="image-preview-backdrop" hidden>
+    <div class="preview-box" role="dialog" aria-label="Photo preview">
+      <img id="image-preview-img" alt="">
+      <p class="preview-name" id="image-preview-name"></p>
+      <div class="preview-actions">
+        <button class="btn" id="image-preview-open" type="button">Open original</button>
+        <button class="btn btn-ghost" id="image-preview-close" type="button">Close</button>
+      </div>
     </div>
   </div>
 
@@ -1539,6 +1565,43 @@ function applyTheme() {
     theme = systemPrefersDark() ? "Dark" : "Light";
   }
   document.documentElement.dataset.theme = theme.toLowerCase();
+  applyAccent();
+}
+// The accent colour: the built-in teal unless the user picked another
+// colour in Settings. The overrides are theme-aware — a dark theme
+// needs lighter accents to read on dark cards — and they are set as
+// inline variables, so the hand-tuned defaults stay untouched when no
+// custom colour is set. The card colours below mirror styles.css.
+const DEFAULT_ACCENT = "#0f766e";
+function hexRgb(hex) {
+  const m = /^#([0-9a-f]{6})$/i.exec(hex || "");
+  if (!m) return null;
+  const n = parseInt(m[1], 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+function mixRgb(a, b, t) {
+  return a.map((v, i) => Math.round(v + (b[i] - v) * t));
+}
+function applyAccent(color) {
+  const root = document.documentElement;
+  const chosen = (color !== undefined ? color : (settings.accent_color || "")).toLowerCase();
+  const picked = hexRgb(chosen);
+  if (!picked || chosen === DEFAULT_ACCENT) {
+    // No custom colour: the stylesheet's own values apply.
+    root.style.removeProperty("--accent");
+    root.style.removeProperty("--accent-hover");
+    root.style.removeProperty("--accent-soft");
+    root.style.removeProperty("--accent-ink");
+    return;
+  }
+  const dark = root.dataset.theme === "dark";
+  const card = dark ? [30, 33, 39] : [255, 255, 255];
+  const white = [255, 255, 255], black = [0, 0, 0];
+  const css = (rgb) => `rgb(${rgb[0]} ${rgb[1]} ${rgb[2]})`;
+  root.style.setProperty("--accent", css(dark ? mixRgb(picked, white, 0.25) : picked));
+  root.style.setProperty("--accent-hover", css(dark ? mixRgb(picked, white, 0.4) : mixRgb(picked, black, 0.15)));
+  root.style.setProperty("--accent-soft", css(mixRgb(picked, card, 0.85)));
+  root.style.setProperty("--accent-ink", css(dark ? mixRgb(picked, white, 0.45) : mixRgb(picked, black, 0.35)));
 }
 try {
   const mq = typeof window.matchMedia === "function"
@@ -2639,7 +2702,7 @@ function taskCard(task, index, opts) {
         img.alt = att.original_name;
         img.dataset.stored = att.stored_name;
         img.src = thumbnails[att.stored_name] || "";
-        img.addEventListener("click", () => openAttachment(att.stored_name));
+        img.addEventListener("click", () => openImagePreview(att));
         thumbs.appendChild(img);
       } else {
         const chip = document.createElement("button");
@@ -2989,6 +3052,26 @@ async function loadThumbnails(list) {
 async function openAttachment(storedName) {
   try { await invoke("open_attachment", { storedName }); }
   catch (e) { alert(String(e)); }
+}
+
+// A photo preview, inside the app: the full image, not the small
+// thumbnail on the card. "Open original" still hands the file to the
+// system viewer for the full-resolution view.
+let previewAttachment = null; // stored_name of the photo being previewed
+async function openImagePreview(att) {
+  try {
+    const data = await invoke("attachment_image", { storedName: att.stored_name });
+    previewAttachment = att.stored_name;
+    $("image-preview-img").src = data;
+    $("image-preview-img").alt = att.original_name;
+    $("image-preview-name").textContent = att.original_name;
+    $("image-preview-backdrop").hidden = false;
+  } catch (e) { alert(String(e)); }
+}
+function closeImagePreview() {
+  $("image-preview-backdrop").hidden = true;
+  $("image-preview-img").src = "";
+  previewAttachment = null;
 }
 
 // ---------- Focus view + Pomodoro timer ----------
@@ -3646,6 +3729,7 @@ function renderEditAttachments() {
       const img = document.createElement("img");
       img.src = thumbnails[att.stored_name];
       img.alt = att.original_name;
+      img.addEventListener("click", () => openImagePreview(att));
       row.appendChild(img);
     }
     const name = document.createElement("span");
@@ -3682,8 +3766,64 @@ function renderEditSubtasks() {
     cb.addEventListener("change", () => { sub.done = cb.checked; renderEditSubtasks(); });
     line.appendChild(cb);
     const span = document.createElement("span");
+    span.className = "subtask-title";
     span.textContent = sub.title;
+    span.title = "Click to rename";
+    span.addEventListener("click", (e) => {
+      // A click on the title would tick the checkbox (the line is a
+      // label) — stop that, and rename the step instead.
+      e.preventDefault();
+      const input = document.createElement("input");
+      input.type = "text";
+      input.className = "field-input subtask-edit";
+      input.value = sub.title;
+      input.setAttribute("aria-label", "Step name");
+      line.replaceChild(input, span);
+      input.focus();
+      input.select();
+      let done = false;
+      const commit = (save) => {
+        if (done) return;
+        done = true;
+        if (save) {
+          const v = input.value.trim();
+          if (v) sub.title = v;
+        }
+        renderEditSubtasks();
+      };
+      input.addEventListener("keydown", (ev) => {
+        // Enter would submit the whole Edit form, Escape would close
+        // the dialog — both are stopped here, so the keys only
+        // finish (or cancel) the rename.
+        if (ev.key === "Enter") { ev.preventDefault(); commit(true); }
+        else if (ev.key === "Escape") { ev.preventDefault(); commit(false); }
+      });
+      input.addEventListener("blur", () => commit(true));
+    });
     line.appendChild(span);
+    // Reorder the steps: up and down, disabled at the ends.
+    const move = (dir) => {
+      const j = i + dir;
+      if (j < 0 || j >= editSubtasks.length) return;
+      [editSubtasks[i], editSubtasks[j]] = [editSubtasks[j], editSubtasks[i]];
+      renderEditSubtasks();
+    };
+    const up = document.createElement("button");
+    up.className = "icon-btn";
+    up.type = "button";
+    up.textContent = "↑";
+    up.setAttribute("aria-label", "Move step up");
+    up.disabled = i === 0;
+    up.addEventListener("click", () => move(-1));
+    line.appendChild(up);
+    const down = document.createElement("button");
+    down.className = "icon-btn";
+    down.type = "button";
+    down.textContent = "↓";
+    down.setAttribute("aria-label", "Move step down");
+    down.disabled = i === editSubtasks.length - 1;
+    down.addEventListener("click", () => move(1));
+    line.appendChild(down);
     const rm = document.createElement("button");
     rm.className = "icon-btn danger";
     rm.type = "button";
@@ -3973,6 +4113,7 @@ function renderTemplateList() {
 // ---------- Settings ----------
 function renderSettings() {
   $("set-theme").value = settings.theme;
+  $("set-accent").value = (settings.accent_color && hexRgb(settings.accent_color)) ? settings.accent_color : DEFAULT_ACCENT;
   $("set-default-priority").value = settings.default_priority;
   $("set-default-category").value = settings.default_category;
   $("set-default-sort").value = settings.default_sort;
@@ -3998,6 +4139,13 @@ async function saveSettingsFromForm() {
   settings = {
     ...settings,
     theme: $("set-theme").value,
+    // A bad colour can never come from the picker, but keep the
+    // saved value clean all the same: anything invalid — and the
+    // built-in teal itself — means "no custom colour", stored as "".
+    accent_color: (() => {
+      const v = $("set-accent").value.toLowerCase();
+      return hexRgb(v) && v !== DEFAULT_ACCENT ? v : "";
+    })(),
     default_priority: $("set-default-priority").value,
     default_category: $("set-default-category").value.trim() || "Work",
     default_sort: $("set-default-sort").value,
@@ -4333,7 +4481,7 @@ function mockStore() {
       default_sort: "Priority", confirm_delete: true,
       minimize_to_tray: true, notifications_enabled: true,
       quick_add_shortcut: "Ctrl+Shift+T", auto_check_updates: true,
-      tracked_today_date: null, tracked_today_seconds: 0,
+      tracked_today_date: null, tracked_today_seconds: 0, accent_color: "",
     },
     views: [],
     // Two sample backups, so the Settings list has something to show.
@@ -4552,6 +4700,11 @@ async function mockInvoke(cmd, args) {
       const svg = `<svg xmlns='http://www.w3.org/2000/svg' width='96' height='96'><rect width='96' height='96' rx='12' fill='#0f766e'/><path d='M28 52l14 14 28-30' stroke='white' stroke-width='8' fill='none' stroke-linecap='round' stroke-linejoin='round'/></svg>`;
       return ok("data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg));
     }
+    case "attachment_image": {
+      // A larger placeholder, so the full preview has something to show.
+      const svg = `<svg xmlns='http://www.w3.org/2000/svg' width='640' height='420'><rect width='640' height='420' fill='#0f766e'/><circle cx='320' cy='190' r='70' fill='white' opacity='.85'/><path d='M150 350l90-110 70 70 60-60 120 100z' fill='white' opacity='.55'/></svg>`;
+      return ok("data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg));
+    }
     case "save_settings":
       m.settings = args.settings;
       return ok(null);
@@ -4765,6 +4918,10 @@ function init() {
       closePalette();
       return;
     }
+    if (e.key === "Escape" && !$("image-preview-backdrop").hidden) {
+      closeImagePreview();
+      return;
+    }
     const tag = (e.target.tagName || "").toLowerCase();
     if (tag === "input" || tag === "textarea" || tag === "select" || e.target.isContentEditable) return;
     if (e.key === "/") {
@@ -4859,6 +5016,14 @@ function init() {
   $("palette-backdrop").addEventListener("click", (e) => {
     if (e.target === $("palette-backdrop")) closePalette();
   });
+  // The photo preview: close, or open the original file.
+  $("image-preview-close").addEventListener("click", closeImagePreview);
+  $("image-preview-open").addEventListener("click", () => {
+    if (previewAttachment) openAttachment(previewAttachment);
+  });
+  $("image-preview-backdrop").addEventListener("click", (e) => {
+    if (e.target === $("image-preview-backdrop")) closeImagePreview();
+  });
   $("sort-by").addEventListener("change", (e) => { sortMode = e.target.value; render(); });
   $("category-filter").addEventListener("change", (e) => { categoryFilter = e.target.value; render(); });
   // Clear the tag filter (the ✕ in the bar above the task list).
@@ -4898,8 +5063,22 @@ function init() {
       $("new-title").focus();
     }).catch(() => { /* the event is optional */ });
   }
-["set-theme","set-default-priority","set-default-category","set-default-sort","set-confirm-delete","set-minimize-to-tray","set-notifications","set-auto-check-updates"]
+["set-theme","set-accent","set-default-priority","set-default-category","set-default-sort","set-confirm-delete","set-minimize-to-tray","set-notifications","set-auto-check-updates"]
     .forEach((id) => $(id).addEventListener("change", saveSettingsFromForm));
+  // The colour picker previews live while dragging, and saves on change.
+  $("set-accent").addEventListener("input", () => applyAccent($("set-accent").value));
+  document.querySelectorAll("#accent-swatches button").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      $("set-accent").value = btn.dataset.color;
+      applyAccent(btn.dataset.color);
+      saveSettingsFromForm();
+    });
+  });
+  $("accent-reset").addEventListener("click", () => {
+    $("set-accent").value = DEFAULT_ACCENT;
+    applyAccent(DEFAULT_ACCENT);
+    saveSettingsFromForm();
+  });
   // The quick-add shortcut is applied through its own command: the
   // backend unregisters the old shortcut and registers the new one.
   $("set-quick-shortcut").addEventListener("change", async (e) => {
