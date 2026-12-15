@@ -39,8 +39,19 @@ type SharedState = Arc<Mutex<AppState>>;
 
 impl AppState {
     fn load() -> Self {
+        // Schema migration: tasks from before `created_at` existed
+        // get today as their creation date. A safety backup of the
+        // pre-migration list is written first, so the old file can
+        // always be restored from Settings.
+        let mut tasks = load_tasks();
+        if tasks.iter().any(|t| t.created_at.is_none()) {
+            // Backup first, while the list is still pre-migration.
+            let _ = task::write_safety_backup(&tasks);
+            task::backfill_created_at(&mut tasks, task::today());
+            save_tasks(&tasks);
+        }
         Self {
-            tasks: load_tasks(),
+            tasks,
             settings: load_settings(),
             templates: load_templates(),
             views: load_views(),
@@ -225,6 +236,11 @@ fn update_task(
     }
     if task.recur_count == 0 {
         task.recur_count = 1;
+    }
+    // The creation date is history, not an editable field: if the
+    // page sends none, keep the stored one.
+    if task.created_at.is_none() {
+        task.created_at = state.tasks[index].created_at;
     }
     // The status rules live on Task (one place): a done task is
     // never doing and keeps (or gains) its completion date; a task

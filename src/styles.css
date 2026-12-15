@@ -932,3 +932,9 @@ select.bulk-input option { color: var(--ink); }
   .print-note { margin: 4px 0 0 26px; font-size: 14px; color: #333; }
   .print-note .md-check input { display: none; }
 }
+
+/* ---------- Stale tasks ---------- */
+.chip-stale { color: var(--warn-ink, #9a6b00); border-color: currentColor; }
+.stale-card { margin-top: 16px; }
+.stale-row { align-items: center; gap: 10px; }
+.stale-actions { display: inline-flex; gap: 6px; margin-left: auto; }

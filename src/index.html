@@ -1603,6 +1603,23 @@ function renderReviewView() {
     </div>`).join("");
   const moreRows = (list) => list.length > 5 ? `<p class="stats-sub">+${list.length - 5} more</p>` : "";
 
+  // Stale: open more than two weeks. Quick actions right here —
+  // reschedule (which restarts the stale clock) or delete.
+  const stale = tasks
+    .map((t, index) => ({ task: t, index, days: staleDays(t) }))
+    .filter((x) => x.days)
+    .sort((a, b) => b.days - a.days);
+  const staleRows = stale.slice(0, 8).map(({ task, index, days }) => `
+    <div class="stats-list-row stale-row">
+      <span class="name">${esc(task.title)}</span>
+      <span class="num">sitting ${days}d</span>
+      <span class="stale-actions">
+        <button class="btn btn-ghost btn-small" type="button" data-stale-tomorrow="${index}">Tomorrow</button>
+        <button class="btn btn-ghost btn-small" type="button" data-stale-week="${index}">Next week</button>
+        <button class="btn btn-ghost btn-small" type="button" data-stale-delete="${index}">Delete</button>
+      </span>
+    </div>`).join("");
+
   box.innerHTML = `
     <div class="review-nav">
       <button class="cal-nav-btn" id="review-prev" type="button">‹ Previous week</button>
@@ -1647,6 +1664,14 @@ function renderReviewView() {
       </section>
     </div>
 
+    ${stale.length ? `
+    <section class="settings-card stale-card">
+      <h2>Sitting a while</h2>
+      <p class="stats-sub">Open for more than two weeks. Reschedule one to give it a fresh start, or delete it if it no longer matters.</p>
+      <div class="stats-list">${staleRows}</div>
+      ${stale.length > 8 ? `<p class="stats-sub">+${stale.length - 8} more</p>` : ""}
+    </section>` : ""}
+
     <p class="stats-foot">Counts include archived tasks. Deleting a task also removes its history.</p>
   `;
   // The buttons re-render the whole page (not just this view) so the
@@ -1654,6 +1679,22 @@ function renderReviewView() {
   $("review-prev").addEventListener("click", () => { reviewWeekOffset--; render(); });
   const thisBtn = $("review-this");
   if (thisBtn) thisBtn.addEventListener("click", () => { reviewWeekOffset = 0; render(); });
+  // Stale quick actions. Rescheduling restarts the stale clock:
+  // the task was just deliberately re-planned, so it is not
+  // "sitting" any more.
+  const rescheduleStale = async (index, days) => {
+    const task = tasks[index];
+    if (!task) return;
+    const updated = { ...task, due: dateOffset(days), created_at: todayStr() };
+    try { tasks = await invoke("update_task", { index, task: updated }); render(); }
+    catch (e) { alert(String(e)); }
+  };
+  box.querySelectorAll("[data-stale-tomorrow]").forEach((btn) =>
+    btn.addEventListener("click", () => rescheduleStale(Number(btn.dataset.staleTomorrow), 1)));
+  box.querySelectorAll("[data-stale-week]").forEach((btn) =>
+    btn.addEventListener("click", () => rescheduleStale(Number(btn.dataset.staleWeek), 7)));
+  box.querySelectorAll("[data-stale-delete]").forEach((btn) =>
+    btn.addEventListener("click", () => doDelete(Number(btn.dataset.staleDelete))));
 }
 
 // ---------- Habits ----------
@@ -3086,6 +3127,15 @@ function wireMdCheckboxes(container, index) {
   });
 }
 
+// ---------- Stale tasks ----------
+// Open for more than two weeks: a gentle nudge, not an alarm.
+// Mirrors stale_days() in task.rs.
+function staleDays(task) {
+  if (!task || task.done || task.archived || !task.created_at) return null;
+  const days = dayNumber(todayStr()) - dayNumber(task.created_at);
+  return days > 14 ? days : null;
+}
+
 function buildChips(task) {
   const chips = document.createElement("div");
   chips.className = "chips";
@@ -3113,6 +3163,14 @@ function buildChips(task) {
     est.className = "chip";
     est.textContent = "~" + fmtMinutes(task.estimate_minutes);
     chips.appendChild(est);
+  }
+  const stale = staleDays(task);
+  if (stale) {
+    const chip = document.createElement("span");
+    chip.className = "chip chip-stale";
+    chip.textContent = `sitting ${stale}d`;
+    chip.title = `Open since ${fmtDay(task.created_at)} — still needed?`;
+    chips.appendChild(chip);
   }
   // Tag chips: clicking one filters the list to that tag (clicking
   // the active one again clears it). A lighter outline than the
@@ -4534,6 +4592,7 @@ function buildTaskFromEditForm() {
     // Which occurrence this is — editing never resets the count.
     recur_count: old.recur_count || 1,
     habit_weekly_target: old.habit_weekly_target ?? null,
+    created_at: old.created_at ?? null,
     subtasks: editSubtasks,
     // The estimate, or null when the select says "No estimate".
     estimate_minutes: editEst === "" ? null : Number(editEst),
@@ -4650,6 +4709,7 @@ function templateToTask(tpl) {
     recur_from_completion: false, recur_skip_missed: false, recur_end: null,
     recur_limit: tpl.recur_limit ?? null, recur_count: 1,
     habit_weekly_target: null,
+    created_at: todayStr(),
     subtasks: (tpl.subtasks || []).map((title) => ({ title, done: false })),
     completed_at: null,
     estimate_minutes: tpl.estimate_minutes ?? null,
@@ -5228,6 +5288,7 @@ async function mockInvoke(cmd, args) {
         recur_end: inp.recurEnd || null,
         recur_limit: inp.recurLimit ?? null, recur_count: 1,
         habit_weekly_target: null,
+        created_at: todayStr(),
         completed_at: null, estimate_minutes: est,
         tracked_seconds: 0, tracking_since: null,
         // Same clean-up as the Rust backend.

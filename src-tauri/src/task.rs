@@ -448,6 +448,14 @@ pub struct Task {
     // false.
     #[serde(default)]
     pub archived: bool,
+    // The day the task was created. Open tasks sitting untouched
+    // for more than two weeks get a gentle "sitting Xd" nudge.
+    // Old files have no such field: on first load under this
+    // schema the app backfills today (after a safety backup), so
+    // existing tasks only become "stale" two weeks from then —
+    // never instantly.
+    #[serde(default)]
+    pub created_at: Option<NaiveDate>,
 }
 
 #[allow(dead_code)]
@@ -485,6 +493,7 @@ impl Task {
             tracking_since: None,
             tags: Vec::new(),
             archived: false,
+            created_at: Some(today()),
         }
     }
 
@@ -677,6 +686,8 @@ impl Task {
             tags: self.tags.clone(),
             // A fresh occurrence is not filed away.
             archived: false,
+            // A fresh occurrence is new, not stale.
+            created_at: Some(today),
         })
     }
 }
@@ -1038,6 +1049,38 @@ pub fn validate_estimate_minutes(value: Option<u32>) -> Result<Option<u32>, ()> 
 // Today's date (local time), used for the header and for "overdue".
 pub fn today() -> NaiveDate {
     chrono::Local::now().date_naive()
+}
+
+// Fill in a creation date for tasks that have none (files from
+// before the field existed). Returns true when anything changed,
+// so the caller can take a safety backup before saving the new
+// schema. Backfilled tasks get `today`, so they only count as
+// stale two weeks from the upgrade — never instantly.
+pub fn backfill_created_at(tasks: &mut [Task], today: NaiveDate) -> bool {
+    let mut changed = false;
+    for task in tasks.iter_mut() {
+        if task.created_at.is_none() {
+            task.created_at = Some(today);
+            changed = true;
+        }
+    }
+    changed
+}
+
+// How many days an open task has been sitting: created more than
+// 14 days ago and still not done. None when the task is done,
+// archived, young, or has no creation date.
+pub fn stale_days(task: &Task, today: NaiveDate) -> Option<i64> {
+    if task.done || task.archived {
+        return None;
+    }
+    let created = task.created_at?;
+    let days = (today - created).num_days();
+    if days > 14 {
+        Some(days)
+    } else {
+        None
+    }
 }
 
 // The current local date and time, used for reminders.
@@ -1611,6 +1654,7 @@ pub fn tasks_from_csv(text: &str) -> (Vec<Task>, usize) {
             tracking_since: None,
             tags,
             archived: csv_yes(&col(row, "archived")),
+            created_at: Some(today()),
         });
     }
     (tasks, skipped)
@@ -3365,5 +3409,44 @@ mod tests {
         assert!(!valid_list_export_name("tasks.json"));
         assert!(!valid_list_export_name("no-extension"));
         assert!(!valid_list_export_name("sp ace.md"));
+    }
+
+    #[test]
+    fn stale_after_fourteen_days_open() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 15).unwrap();
+        let mut task = Task::new(
+            "Old".to_string(),
+            None,
+            Priority::Medium,
+            "Other".to_string(),
+            None,
+            Recurrence::None,
+        );
+        task.created_at = Some(NaiveDate::from_ymd_opt(2026, 11, 25).unwrap());
+        assert_eq!(stale_days(&task, today), Some(20));
+        task.created_at = Some(NaiveDate::from_ymd_opt(2026, 12, 1).unwrap());
+        assert_eq!(stale_days(&task, today), None); // exactly 14: not yet
+        task.created_at = Some(NaiveDate::from_ymd_opt(2026, 11, 1).unwrap());
+        task.done = true;
+        assert_eq!(stale_days(&task, today), None); // done is never stale
+        task.done = false;
+        task.created_at = None;
+        assert_eq!(stale_days(&task, today), None); // unknown age
+    }
+
+    #[test]
+    fn backfill_created_at_fills_only_missing() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 15).unwrap();
+        let mut tasks: Vec<Task> = serde_json::from_str(
+            r#"[{"title":"Old"},{"title":"Dated","created_at":"2026-01-01"}]"#,
+        )
+        .unwrap();
+        assert!(backfill_created_at(&mut tasks, today));
+        assert_eq!(tasks[0].created_at, Some(today));
+        assert_eq!(
+            tasks[1].created_at,
+            Some(NaiveDate::from_ymd_opt(2026, 1, 1).unwrap())
+        );
+        assert!(!backfill_created_at(&mut tasks, today));
     }
 }

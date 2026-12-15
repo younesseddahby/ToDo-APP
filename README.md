@@ -56,6 +56,9 @@ form stays out of the way and the task list is always visible.
 - Habits: daily-repeating tasks get a Habits view with streaks and the
   last 14 days. A habit can aim for a weekly goal instead ("3× per
   week") with this week's progress and a weekly streak
+- Stale-task nudge: a task open for more than two weeks gets a
+  "sitting Xd" badge, and the weekly review lists stale tasks with
+  one-click reschedule/delete
 - Drag a task by the grip on the left of its card to reorder the list
   (that switches the sort to Manual)
 - Sub-tasks: break a task into steps, tick them off, see `2/3` on the card
