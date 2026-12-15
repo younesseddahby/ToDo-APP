@@ -249,20 +249,8 @@ fn toggle_task(state: State<'_, SharedState>, index: usize) -> Result<Vec<Task>,
     state.tasks[index].toggle_done(today);
     if state.tasks[index].done {
         // Ticked done: spawn the next occurrence, unless it is
-        // already waiting (same title, same repeat, same next due
-        // date, not done yet).
-        if let Some(next) = state.tasks[index].next_occurrence(today) {
-            let exists = state.tasks.iter().any(|t| {
-                !t.done
-                    && !t.archived
-                    && t.title == next.title
-                    && t.recurrence == next.recurrence
-                    && t.due == next.due
-            });
-            if !exists {
-                state.tasks.push(next);
-            }
-        }
+        // already waiting (see task::spawn_next_occurrence).
+        task::spawn_next_occurrence(&mut state.tasks, index, today);
     } else if was_done {
         // Unticked: take back the pending occurrence this completion
         // created, so the task is a single task again. Only the
@@ -283,6 +271,70 @@ fn toggle_task(state: State<'_, SharedState>, index: usize) -> Result<Vec<Task>,
             }
         }
     }
+    state.save_tasks();
+    Ok(state.tasks.clone())
+}
+
+// Bulk actions: one action applied to every selected task
+// (multi-select in the page). `action` is "complete", "delete",
+// "category", "tag" or "priority"; `value` carries the category
+// name, the tag, or the priority ("High" / "Medium" / "Low").
+// Every index must exist — a stale selection is a plain error,
+// never a partial apply.
+#[tauri::command]
+fn bulk_action(
+    state: State<'_, SharedState>,
+    indices: Vec<usize>,
+    action: String,
+    value: String,
+) -> Result<Vec<Task>, String> {
+    let mut state = state.lock().unwrap();
+    if indices.iter().any(|&i| i >= state.tasks.len()) {
+        return Err("That task is no longer there.".to_string());
+    }
+    match action.as_str() {
+        "complete" => task::bulk_complete(&mut state.tasks, &indices, task::today()),
+        "delete" => task::bulk_delete(&mut state.tasks, &indices),
+        "category" => {
+            if value.trim().is_empty() {
+                return Err("Type a list name first.".to_string());
+            }
+            task::bulk_set_category(&mut state.tasks, &indices, &value);
+        }
+        "tag" => {
+            if normalize_tags(&[value.clone()]).is_empty() {
+                return Err("Type a tag first.".to_string());
+            }
+            task::bulk_add_tag(&mut state.tasks, &indices, &value);
+        }
+        "priority" => {
+            let priority = match value.as_str() {
+                "High" => Priority::High,
+                "Low" => Priority::Low,
+                _ => Priority::Medium,
+            };
+            task::bulk_set_priority(&mut state.tasks, &indices, priority);
+        }
+        _ => return Err("That action does not exist.".to_string()),
+    }
+    state.save_tasks();
+    Ok(state.tasks.clone())
+}
+
+// Replace the whole list — the frontend's Undo for a bulk action
+// puts back the snapshot it took before the action (and Redo
+// re-applies the after snapshot). Titles are validated like
+// everywhere else; nothing else is reinterpreted.
+#[tauri::command]
+fn replace_tasks(
+    state: State<'_, SharedState>,
+    tasks: Vec<Task>,
+) -> Result<Vec<Task>, String> {
+    if tasks.iter().any(|t| t.title.trim().is_empty()) {
+        return Err("Type a task name first.".to_string());
+    }
+    let mut state = state.lock().unwrap();
+    state.tasks = tasks;
     state.save_tasks();
     Ok(state.tasks.clone())
 }
@@ -983,6 +1035,8 @@ fn main() {
             update_task,
             delete_task,
             toggle_task,
+            bulk_action,
+            replace_tasks,
             clear_completed,
             clear_all,
             move_task,

@@ -659,6 +659,11 @@ let pomo = null; // { phase, session, lengthMs, remainingMs, endAt, running, not
 let lastShown = []; // { task, index } currently on screen (for thumbnails)
 let draggedCard = null; // card being dragged (for same-group drops)
 let draggedGroup = null; // its group container
+// Bulk selection: indices of the selected tasks, plus the anchor
+// index a shift-click ranges from. Cleared whenever indices could
+// shift under it (delete, clear, import, view change, bulk op).
+let selected = new Set();
+let selectAnchor = null;
 
 // ---------- Small helpers ----------
 function todayStr() {
@@ -941,6 +946,13 @@ function pushUndo(entry) {
 // true when re-applying the original action instead of taking it
 // back.
 async function applyUndoEntry(entry, redo) {
+  // A bulk action is undone/redone by restoring the whole-list
+  // snapshot taken around it.
+  if (entry.kind === "bulk") {
+    tasks = await invoke("replace_tasks", { tasks: redo ? entry.after : entry.before });
+    clearSelection();
+    return true;
+  }
   const index = entry.index;
   if (!tasks[index] && entry.kind !== "delete") return false;
   if (entry.kind === "delete") {
@@ -949,6 +961,7 @@ async function applyUndoEntry(entry, redo) {
     } else {
       tasks = await invoke("insert_task", { index, task: entry.snapshot });
     }
+    clearSelection();
   } else if (entry.kind === "toggle") {
     tasks = await invoke("toggle_task", { index });
   } else if (entry.kind === "archive") {
@@ -986,6 +999,86 @@ async function redo() {
     } else {
       showToast("Could not redo — that task is gone.");
     }
+  } catch (e) { alert(String(e)); }
+}
+
+// ---------- Bulk actions (multi-select) ----------
+// Tick the small box on a card (or Ctrl/Cmd+click it; Shift+click
+// selects the range since the last tick). The bar at the bottom
+// applies one action to every selected task through the backend's
+// bulk_action command. Undo restores the snapshot taken before.
+function clearSelection() {
+  selected.clear();
+  selectAnchor = null;
+  document.body.classList.remove("selecting");
+  renderBulkBar();
+}
+
+function toggleSelect(index, range) {
+  if (range && selectAnchor !== null) {
+    // Select every shown task between the anchor and this one.
+    const order = lastShown.map((x) => x.index);
+    const a = order.indexOf(selectAnchor);
+    const b = order.indexOf(index);
+    if (a !== -1 && b !== -1) {
+      const [lo, hi] = a < b ? [a, b] : [b, a];
+      for (let i = lo; i <= hi; i++) selected.add(order[i]);
+    } else {
+      selected.add(index);
+    }
+  } else if (selected.has(index)) {
+    selected.delete(index);
+  } else {
+    selected.add(index);
+  }
+  selectAnchor = index;
+  document.body.classList.toggle("selecting", selected.size > 0);
+  // Update the cards in place — a full render would rebuild the
+  // list under the user's cursor for a mere tick.
+  document.querySelectorAll(".task-card").forEach((card) => {
+    const i = Number(card.dataset.index);
+    const on = selected.has(i);
+    card.classList.toggle("selected", on);
+    const box = card.querySelector(".select-box");
+    if (box) box.checked = on;
+  });
+  renderBulkBar();
+}
+
+function renderBulkBar() {
+  const bar = $("bulk-bar");
+  if (!bar) return;
+  const n = selected.size;
+  bar.hidden = n === 0;
+  if (!n) return;
+  $("bulk-count").textContent = `${n} selected`;
+  const list = $("bulk-cat-list");
+  if (list) {
+    list.innerHTML = knownCategories()
+      .map((c) => `<option value="${esc(c)}"></option>`)
+      .join("");
+  }
+}
+
+async function bulkAction(action, value, label) {
+  const indices = [...selected].sort((a, b) => a - b);
+  if (!indices.length) return;
+  if (action === "delete" && settings.confirm_delete
+      && !window.confirm(`Delete ${indices.length} task${indices.length === 1 ? "" : "s"}?`)) {
+    return;
+  }
+  const before = JSON.parse(JSON.stringify(tasks));
+  try {
+    tasks = await invoke("bulk_action", { indices, action, value: value || "" });
+    pushUndo({
+      kind: "bulk",
+      before,
+      after: JSON.parse(JSON.stringify(tasks)),
+      label: `${label} ${indices.length} task${indices.length === 1 ? "" : "s"}`,
+    });
+    clearSelection();
+    showToast(`${label} ${indices.length} task${indices.length === 1 ? "" : "s"}. Ctrl+Z to undo.`);
+    render();
   } catch (e) { alert(String(e)); }
 }
 
@@ -1702,6 +1795,13 @@ function render() {
   renderActiveView();
   if (focusIndex !== null) renderFocus();
   loadThumbnails(lastShown);
+  // Selection indices that no longer exist are dropped; the bar
+  // follows whatever is still selected.
+  for (const i of [...selected]) {
+    if (i >= tasks.length) selected.delete(i);
+  }
+  document.body.classList.toggle("selecting", selected.size > 0);
+  renderBulkBar();
   // Sidebar: time tracked today, across all tasks.
   const trackedLine = $("tracked-today-line");
   if (trackedLine) trackedLine.textContent = "Tracked today: " + fmtSeconds(trackedTodaySeconds());
@@ -2161,7 +2261,7 @@ function renderCompleted() {
   btn.type = "button";
   btn.textContent = "Clear completed";
   btn.addEventListener("click", async () => {
-    try { tasks = await invoke("clear_completed", {}); render(); }
+    try { tasks = await invoke("clear_completed", {}); clearSelection(); render(); }
     catch (e) { alert(String(e)); }
   });
   foot.appendChild(btn);
@@ -2616,9 +2716,33 @@ function taskCard(task, index, opts) {
   // sub-tasks) is shared with the normal card.
   const isArchive = !!(opts && opts.archive);
   const card = document.createElement("article");
-  card.className = "task-card prio-" + task.priority.toLowerCase() + (task.done ? " done" : "");
+  card.className = "task-card prio-" + task.priority.toLowerCase() + (task.done ? " done" : "")
+    + (selected.has(index) ? " selected" : "");
   card.draggable = !isArchive;
   card.dataset.index = index;
+
+  // Bulk select: a small box that shows on hover (and stays while
+  // anything is selected). Ctrl/Cmd+click the card toggles it too;
+  // Shift+click selects the range from the last ticked card.
+  if (!isArchive) {
+    const selBox = document.createElement("input");
+    selBox.type = "checkbox";
+    selBox.className = "select-box";
+    selBox.checked = selected.has(index);
+    selBox.title = "Select for bulk actions (Shift+click for a range)";
+    selBox.setAttribute("aria-label", "Select task for bulk actions");
+    selBox.addEventListener("click", (e) => {
+      e.stopPropagation();
+      toggleSelect(index, e.shiftKey);
+    });
+    card.appendChild(selBox);
+    card.addEventListener("click", (e) => {
+      if (!(e.ctrlKey || e.metaKey || e.shiftKey)) return;
+      if (e.target.closest("button, input, a, textarea, select")) return;
+      e.preventDefault();
+      toggleSelect(index, e.shiftKey);
+    });
+  }
 
   const grip = document.createElement("span");
   grip.className = "grip";
@@ -3019,6 +3143,7 @@ function taskCard(task, index, opts) {
       }
       try {
         tasks = await invoke("move_task", { from, to });
+        clearSelection();
         sortMode = "Manual";
         render();
       } catch (err) { alert(String(err)); }
@@ -3714,7 +3839,7 @@ async function doDelete(index) {
   if (!tasks[index]) return;
   // A copy of the task, so Ctrl+Z can put it back where it was.
   pushUndo({ kind: "delete", index, snapshot: JSON.parse(JSON.stringify(tasks[index])), label: `delete "${tasks[index].title}"` });
-  try { tasks = await invoke("delete_task", { index }); render(); }
+  try { tasks = await invoke("delete_task", { index }); clearSelection(); render(); }
   catch (e) { alert(String(e)); }
 }
 
@@ -4281,6 +4406,7 @@ async function restoreBackup(name) {
   try {
     const before = tasks.length;
     tasks = await invoke("restore_backup", { name });
+    clearSelection();
     const note = $("export-note");
     note.hidden = false;
     note.textContent = `Restored ${tasks.length} task${tasks.length === 1 ? "" : "s"} from ${name} (had ${before}). Your previous tasks were saved as a safety backup.`;
@@ -4485,6 +4611,8 @@ function jumpToTask(index) {
 // ---------- Views ----------
 function setView(name) {
   view = name;
+  // A selection belongs to the list it was made in.
+  clearSelection();
   document.querySelectorAll(".side-item[data-view]").forEach((b) => {
     b.classList.toggle("active", b.dataset.view === name);
   });
@@ -4728,6 +4856,79 @@ async function mockInvoke(cmd, args) {
         const pos = pendingOccurrence(t);
         if (pos !== -1) m.tasks.splice(pos, 1);
       }
+      return ok(m.tasks);
+    }
+    case "bulk_action": {
+      // Mirrors the Rust bulk actions, spawn-once included.
+      const indices = args.indices || [];
+      if (indices.some((i) => i >= m.tasks.length)) fail("That task is no longer there.");
+      const action = args.action, value = args.value || "";
+      if (action === "complete") {
+        for (const i of indices) {
+          const t = m.tasks[i];
+          if (!t || t.done) continue;
+          t.done = true;
+          t.doing = false;
+          t.completed_at = todayStr();
+          if (t.recurrence !== "None") {
+            const base = t.recur_from_completion ? todayStr() : (t.due || todayStr());
+            const dt = new Date(base + "T12:00:00");
+            if (t.recurrence === "Daily") dt.setDate(dt.getDate() + 1);
+            if (t.recurrence === "Weekly") dt.setDate(dt.getDate() + 7);
+            if (t.recurrence === "Monthly") dt.setMonth(dt.getMonth() + 1);
+            let due = dt.toISOString().slice(0, 10);
+            if (t.recur_skip_missed) {
+              while (due <= todayStr()) {
+                const d2 = new Date(due + "T12:00:00");
+                if (t.recurrence === "Daily") d2.setDate(d2.getDate() + 1);
+                if (t.recurrence === "Weekly") d2.setDate(d2.getDate() + 7);
+                if (t.recurrence === "Monthly") d2.setMonth(d2.getMonth() + 1);
+                due = d2.toISOString().slice(0, 10);
+              }
+            }
+            const exists = m.tasks.some((o) =>
+              !o.done && !o.archived && o.title === t.title
+              && o.recurrence === t.recurrence && o.due === due);
+            if (!exists && !(t.recur_end && due > t.recur_end)) {
+              const next = JSON.parse(JSON.stringify(t));
+              next.done = false;
+              next.doing = false;
+              next.reminder_fired = false;
+              next.completed_at = null;
+              next.archived = false;
+              next.subtasks = next.subtasks.map((s) => ({ title: s.title, done: false }));
+              next.due = due;
+              m.tasks.push(next);
+            }
+          }
+        }
+      } else if (action === "delete") {
+        const drop = new Set(indices);
+        m.tasks = m.tasks.filter((_, i) => !drop.has(i));
+      } else if (action === "category") {
+        if (!value.trim()) fail("Type a list name first.");
+        for (const i of indices) m.tasks[i].category = value.trim();
+      } else if (action === "tag") {
+        const tag = normalizeTags([value])[0];
+        if (!tag) fail("Type a tag first.");
+        for (const i of indices) {
+          if (!m.tasks[i].tags.includes(tag)) {
+            m.tasks[i].tags = normalizeTags([...m.tasks[i].tags, tag]);
+          }
+        }
+      } else if (action === "priority") {
+        const p = ["High", "Medium", "Low"].includes(value) ? value : "Medium";
+        for (const i of indices) m.tasks[i].priority = p;
+      } else {
+        fail("That action does not exist.");
+      }
+      return ok(m.tasks);
+    }
+    case "replace_tasks": {
+      if ((args.tasks || []).some((t) => !t.title || !t.title.trim())) {
+        fail("Type a task name first.");
+      }
+      m.tasks = args.tasks;
       return ok(m.tasks);
     }
     case "clear_completed":
@@ -5027,8 +5228,10 @@ function init() {
       $("new-title").focus();
     }
     if (e.key === "Escape") {
-      // The Templates menu closes first, then the Focus view.
+      // The Templates menu closes first, then the bulk selection,
+      // then the Focus view.
       if (!$("template-menu").hidden) $("template-menu").hidden = true;
+      else if (selected.size) { clearSelection(); render(); }
       else if (focusIndex !== null) closeFocus();
     }
   });
@@ -5108,11 +5311,28 @@ function init() {
   // Search the Archive view (title or description).
   $("archive-search").addEventListener("input", (e) => { archiveSearchText = e.target.value; render(); });
   $("btn-clear-completed").addEventListener("click", async () => {
-    try { tasks = await invoke("clear_completed", {}); render(); }
+    try { tasks = await invoke("clear_completed", {}); clearSelection(); render(); }
     catch (e) { alert(String(e)); }
   });
   // Save the current filters as a view in the sidebar.
   $("btn-save-view").addEventListener("click", saveCurrentView);
+
+  // Bulk action bar (multi-select).
+  $("bulk-complete").addEventListener("click", () => bulkAction("complete", "", "Completed"));
+  $("bulk-delete").addEventListener("click", () => bulkAction("delete", "", "Deleted"));
+  $("bulk-move").addEventListener("click", () => {
+    const v = $("bulk-category").value.trim();
+    if (!v) { $("bulk-category").focus(); return; }
+    bulkAction("category", v, "Moved");
+  });
+  $("bulk-add-tag").addEventListener("click", () => {
+    const v = $("bulk-tag").value.trim();
+    if (!v) { $("bulk-tag").focus(); return; }
+    bulkAction("tag", v, "Tagged");
+  });
+  $("bulk-set-priority").addEventListener("click", () =>
+    bulkAction("priority", $("bulk-priority").value, "Set priority on"));
+  $("bulk-clear").addEventListener("click", () => { clearSelection(); render(); });
 
   // Sidebar views.
   document.querySelectorAll(".side-item[data-view]").forEach((btn) => {
@@ -5210,7 +5430,7 @@ function init() {
   });
   $("btn-clear-all").addEventListener("click", async () => {
     if (!window.confirm("Delete every task? This cannot be undone.")) return;
-    try { tasks = await invoke("clear_all", {}); render(); }
+    try { tasks = await invoke("clear_all", {}); clearSelection(); render(); }
     catch (e) { alert(String(e)); }
   });
 
@@ -5315,6 +5535,31 @@ if (document.readyState === "loading") {
     (document.body || document.documentElement).appendChild(bar);
   }, 1500);
 </script>
+<!-- Bulk action bar: shown while tasks are selected (multi-select). -->
+<div class="bulk-bar" id="bulk-bar" hidden>
+  <span class="bulk-count" id="bulk-count">0 selected</span>
+  <button class="bulk-btn" id="bulk-complete" type="button">✓ Complete</button>
+  <span class="bulk-group">
+    <input class="bulk-input" id="bulk-category" type="text" list="bulk-cat-list" placeholder="Move to list…" aria-label="Move selected tasks to list">
+    <datalist id="bulk-cat-list"></datalist>
+    <button class="bulk-btn" id="bulk-move" type="button">Move</button>
+  </span>
+  <span class="bulk-group">
+    <input class="bulk-input" id="bulk-tag" type="text" placeholder="Tag…" aria-label="Tag for selected tasks">
+    <button class="bulk-btn" id="bulk-add-tag" type="button">Tag</button>
+  </span>
+  <span class="bulk-group">
+    <select class="bulk-input" id="bulk-priority" aria-label="Priority for selected tasks">
+      <option value="High">High</option>
+      <option value="Medium" selected>Medium</option>
+      <option value="Low">Low</option>
+    </select>
+    <button class="bulk-btn" id="bulk-set-priority" type="button">Set priority</button>
+  </span>
+  <button class="bulk-btn bulk-danger" id="bulk-delete" type="button">Delete</button>
+  <button class="bulk-btn" id="bulk-clear" type="button" aria-label="Clear selection">✕</button>
+</div>
+
 <!-- Toast: short feedback, e.g. after an undo. -->
 <div class="toast" id="toast" hidden></div>
 </body>

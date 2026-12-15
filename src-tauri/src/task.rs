@@ -645,6 +645,103 @@ impl Task {
     }
 }
 
+// ---- Bulk actions (feature: multi-select) ----
+// The page sends a set of indices; these apply one action to all of
+// them. Indices are validated by the caller (the command) — the
+// functions below assume every index exists. Duplicates are
+// harmless: each action is idempotent per task, and delete sorts
+// descending so earlier removals never shift later indices.
+
+// Spawn the next occurrence of a just-completed recurring task,
+// unless it is already waiting (same title, same repeat, same next
+// due date, not done yet) — one completion, one next occurrence,
+// however often the task is ticked back and forth.
+pub fn spawn_next_occurrence(tasks: &mut Vec<Task>, index: usize, today: NaiveDate) {
+    let Some(next) = tasks[index].next_occurrence(today) else {
+        return;
+    };
+    let exists = tasks.iter().any(|t| {
+        !t.done
+            && !t.archived
+            && t.title == next.title
+            && t.recurrence == next.recurrence
+            && t.due == next.due
+    });
+    if !exists {
+        tasks.push(next);
+    }
+}
+
+// Complete every selected task. Already-done tasks are left alone
+// (no second completion date, no extra occurrence). Recurring
+// tasks spawn their next occurrence, like a single tick does.
+pub fn bulk_complete(tasks: &mut Vec<Task>, indices: &[usize], today: NaiveDate) {
+    // Collect first: spawning appends to the list, and the indices
+    // must keep pointing at the tasks the user selected.
+    let targets: Vec<usize> = indices
+        .iter()
+        .copied()
+        .filter(|&i| i < tasks.len() && !tasks[i].done)
+        .collect();
+    for i in targets {
+        tasks[i].set_status(true, false, today);
+        spawn_next_occurrence(tasks, i, today);
+    }
+}
+
+// Delete every selected task.
+pub fn bulk_delete(tasks: &mut Vec<Task>, indices: &[usize]) {
+    let mut sorted: Vec<usize> = indices
+        .iter()
+        .copied()
+        .filter(|&i| i < tasks.len())
+        .collect();
+    sorted.sort_unstable();
+    sorted.dedup();
+    for i in sorted.into_iter().rev() {
+        tasks.remove(i);
+    }
+}
+
+// Move every selected task to a category (list).
+pub fn bulk_set_category(tasks: &mut [Task], indices: &[usize], category: &str) {
+    let category = category.trim();
+    if category.is_empty() {
+        return;
+    }
+    for &i in indices {
+        if let Some(t) = tasks.get_mut(i) {
+            t.category = category.to_string();
+        }
+    }
+}
+
+// Add one tag to every selected task (normalised like everywhere;
+// a task that already carries it keeps a single copy).
+pub fn bulk_add_tag(tasks: &mut [Task], indices: &[usize], tag: &str) {
+    let tag = normalize_tags(&[tag.to_string()]);
+    let Some(tag) = tag.into_iter().next() else {
+        return;
+    };
+    for &i in indices {
+        if let Some(t) = tasks.get_mut(i) {
+            if !t.tags.contains(&tag) {
+                t.tags.push(tag.clone());
+                t.tags = normalize_tags(&t.tags);
+            }
+        }
+    }
+}
+
+// Set the priority of every selected task.
+pub fn bulk_set_priority(tasks: &mut [Task], indices: &[usize], priority: Priority) {
+    for &i in indices {
+        if let Some(t) = tasks.get_mut(i) {
+            t.priority = priority;
+        }
+    }
+}
+
 // A reusable task shape: the fields of a task, saved on their own so
 // the user can create a new task from them again and again. Stored in
 // templates.json next to tasks.json. The name is the template's key —
@@ -3074,5 +3171,78 @@ mod tests {
         assert_eq!(next.tracked_seconds, 0);
         assert_eq!(next.tracking_since, None);
         assert!(!next.is_tracking());
+    }
+
+    fn bulk_fixture() -> Vec<Task> {
+        let mk = |title: &str, recurrence: Recurrence| {
+            Task::new(
+                title.to_string(),
+                Some(NaiveDate::from_ymd_opt(2026, 12, 15).unwrap()),
+                Priority::Medium,
+                "Work".to_string(),
+                None,
+                recurrence,
+            )
+        };
+        vec![
+            mk("A", Recurrence::None),
+            mk("B", Recurrence::Daily),
+            mk("C", Recurrence::None),
+        ]
+    }
+
+    #[test]
+    fn bulk_complete_marks_done_and_spawns_once() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 15).unwrap();
+        let mut tasks = bulk_fixture();
+        tasks[2].set_status(true, false, today);
+        // Complete A and B; C is already done and not selected.
+        bulk_complete(&mut tasks, &[0, 1], today);
+        assert!(tasks[0].done);
+        assert!(tasks[1].done);
+        assert_eq!(tasks[0].completed_at, Some(today));
+        // B repeats Daily: exactly one next occurrence, due tomorrow.
+        assert_eq!(tasks.len(), 4);
+        assert!(!tasks[3].done);
+        assert_eq!(
+            tasks[3].due,
+            Some(NaiveDate::from_ymd_opt(2026, 12, 16).unwrap())
+        );
+        // Completing again spawns nothing new (already done).
+        bulk_complete(&mut tasks, &[1], today);
+        assert_eq!(tasks.len(), 4);
+    }
+
+    #[test]
+    fn bulk_delete_removes_selected_only() {
+        let mut tasks = bulk_fixture();
+        // Unsorted with a duplicate: still exactly A and C removed.
+        bulk_delete(&mut tasks, &[2, 0, 2]);
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(tasks[0].title, "B");
+    }
+
+    #[test]
+    fn bulk_category_tag_priority() {
+        let mut tasks = bulk_fixture();
+        bulk_set_category(&mut tasks, &[0, 2], " Personal ");
+        assert_eq!(tasks[0].category, "Personal");
+        assert_eq!(tasks[1].category, "Work");
+        assert_eq!(tasks[2].category, "Personal");
+        // Empty category changes nothing.
+        bulk_set_category(&mut tasks, &[1], "  ");
+        assert_eq!(tasks[1].category, "Work");
+
+        bulk_add_tag(&mut tasks, &[0, 1], "#Urgent");
+        assert_eq!(tasks[0].tags, vec!["urgent".to_string()]);
+        assert_eq!(tasks[1].tags, vec!["urgent".to_string()]);
+        assert!(tasks[2].tags.is_empty());
+        // Adding the same tag again keeps one copy.
+        bulk_add_tag(&mut tasks, &[0], "urgent");
+        assert_eq!(tasks[0].tags.len(), 1);
+
+        bulk_set_priority(&mut tasks, &[1], Priority::High);
+        assert_eq!(tasks[1].priority, Priority::High);
+        assert_eq!(tasks[0].priority, Priority::Medium);
     }
 }

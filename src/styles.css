@@ -829,3 +829,45 @@ dialog::backdrop { background: rgba(23, 26, 33, 0.45); }
   cursor: pointer; font-size: 14px; line-height: 1; padding: 2px 4px; border-radius: 4px;
 }
 .side-view-del:hover { color: #fff; background: rgba(255, 255, 255, .12); }
+
+/* ---------- Bulk select ---------- */
+/* The small select box on each card: quiet until hover, or while a
+   selection is active (body.selecting), or on a selected card. */
+.select-box {
+  flex: none; width: 16px; height: 16px; margin: 4px 0 0 12px;
+  accent-color: var(--accent); cursor: pointer;
+  opacity: 0; transition: opacity .12s ease;
+}
+.task-card:hover .select-box,
+body.selecting .select-box,
+.task-card.selected .select-box { opacity: 1; }
+.task-card.selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+/* The action bar: fixed at the bottom, ink-dark like the sidebar. */
+.bulk-bar {
+  position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%);
+  z-index: 70; display: flex; gap: 8px; align-items: center; flex-wrap: wrap;
+  justify-content: center; max-width: calc(100vw - 24px);
+  background: var(--sidebar); color: var(--sidebar-ink);
+  padding: 10px 14px; border-radius: var(--radius);
+  box-shadow: 0 8px 32px rgba(23, 26, 33, 0.35);
+}
+.bulk-count { font-weight: 700; font-size: 13.5px; white-space: nowrap; }
+.bulk-group { display: inline-flex; gap: 4px; align-items: center; }
+.bulk-btn {
+  border: 1px solid rgba(255, 255, 255, .22); background: transparent;
+  color: var(--sidebar-ink); border-radius: var(--radius-sm);
+  padding: 5px 10px; font-size: 13px; cursor: pointer; white-space: nowrap;
+}
+.bulk-btn:hover { background: rgba(255, 255, 255, .12); }
+.bulk-danger { color: #ff9a8a; border-color: rgba(255, 154, 138, .45); }
+.bulk-input {
+  background: rgba(255, 255, 255, .08); color: var(--sidebar-ink);
+  border: 1px solid rgba(255, 255, 255, .22); border-radius: var(--radius-sm);
+  padding: 5px 8px; font-size: 13px; width: 118px;
+}
+.bulk-input::placeholder { color: var(--sidebar-muted); }
+select.bulk-input { width: auto; }
+select.bulk-input option { color: var(--ink); }

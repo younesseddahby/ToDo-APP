@@ -53,6 +53,10 @@ form stays out of the way and the task list is always visible.
 - Sub-tasks: break a task into steps, tick them off, see `2/3` on the card
 - Filter by All / Active / Done, search (title and description),
   filter by category
+- Bulk actions: tick the small box on several cards (or Ctrl+click,
+  Shift+click for a range), then complete, move, tag, reprioritise
+  or delete them all at once from the bar at the bottom. Ctrl+Z
+  undoes a bulk action like any other
 - Keyboard: `/` focuses search, `n` starts a new task
 - Sort by priority, by due date, or Manual (the order you dragged them into)
 - Delete a task; Clear completed removes all done tasks
