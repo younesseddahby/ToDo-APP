@@ -891,6 +891,8 @@ fn start_timer(state: State<'_, SharedState>, index: usize) -> Result<StateDto, 
     Ok(StateDto {
         tasks: state.tasks.clone(),
         settings: state.settings.clone(),
+        load_error: state.load_error.clone(),
+        latest_backup: task::list_backups().into_iter().next(),
     })
 }
 
@@ -909,6 +911,8 @@ fn stop_timer(state: State<'_, SharedState>, index: usize) -> Result<StateDto, S
         return Ok(StateDto {
             tasks: state.tasks.clone(),
             settings: state.settings.clone(),
+            load_error: state.load_error.clone(),
+            latest_backup: task::list_backups().into_iter().next(),
         });
     };
     let today = task::today().to_string();
@@ -923,6 +927,8 @@ fn stop_timer(state: State<'_, SharedState>, index: usize) -> Result<StateDto, S
     Ok(StateDto {
         tasks: state.tasks.clone(),
         settings: state.settings.clone(),
+        load_error: state.load_error.clone(),
+        latest_backup: task::list_backups().into_iter().next(),
     })
 }
 
