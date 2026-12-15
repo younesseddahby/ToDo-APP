@@ -1152,6 +1152,101 @@ function tagged(list) {
   return list.filter(({ task }) => (task.tags || []).includes(tagFilter));
 }
 
+// ---------- Search operators ----------
+// The search box (and Ctrl+K) understands operators mixed with
+// plain words, all of which must match (AND):
+//   tag:work  #work        — carries the tag
+//   due:today|tomorrow|overdue|week|none|2026-12-20
+//   p1 p2 p3               — High / Medium / Low (p4 also means
+//                            Low: the app has three priorities)
+//   priority:high|medium|low
+//   cat:work  list:work    — category contains the word
+//   is:done|open|doing|archived|overdue|recurring
+//   has:attachment|note|subtasks|reminder|estimate|tags
+// Anything else — including an unknown "foo:bar" — is a plain word
+// matched against title, description, category and tags. Never an
+// error: a query the parser does not understand just searches text.
+function parseSearchQuery(q) {
+  const words = [];
+  const ops = [];
+  for (const token of String(q || "").trim().toLowerCase().split(/\s+/).filter(Boolean)) {
+    const m = token.match(/^([a-z]+):(.+)$/);
+    if (token.startsWith("#") && token.length > 1) {
+      ops.push({ kind: "tag", value: normalizeTag(token.slice(1)) });
+    } else if (/^p[1-4]$/.test(token)) {
+      ops.push({ kind: "priority", value: token === "p1" ? "High" : token === "p2" ? "Medium" : "Low" });
+    } else if (m && m[1] === "tag") {
+      ops.push({ kind: "tag", value: normalizeTag(m[2]) });
+    } else if (m && m[1] === "due") {
+      ops.push({ kind: "due", value: m[2] });
+    } else if (m && (m[1] === "cat" || m[1] === "category" || m[1] === "list")) {
+      ops.push({ kind: "cat", value: m[2] });
+    } else if (m && (m[1] === "priority" || m[1] === "prio")) {
+      const v = m[2];
+      ops.push({
+        kind: "priority",
+        value: v === "high" || v === "p1" ? "High"
+          : v === "low" || v === "p3" || v === "p4" ? "Low" : "Medium",
+      });
+    } else if (m && m[1] === "is") {
+      ops.push({ kind: "is", value: m[2] });
+    } else if (m && m[1] === "has") {
+      ops.push({ kind: "has", value: m[2] });
+    } else {
+      words.push(token);
+    }
+  }
+  return { words, ops };
+}
+
+function matchSearch(task, parsed) {
+  const today = todayStr();
+  for (const op of parsed.ops) {
+    if (op.kind === "tag") {
+      if (!(task.tags || []).includes(op.value)) return false;
+    } else if (op.kind === "priority") {
+      if (task.priority !== op.value) return false;
+    } else if (op.kind === "cat") {
+      if (!(task.category || "").toLowerCase().includes(op.value)) return false;
+    } else if (op.kind === "due") {
+      const v = op.value;
+      if (v === "today") { if (task.due !== today) return false; }
+      else if (v === "tomorrow") { if (task.due !== dateOffset(1)) return false; }
+      else if (v === "overdue") { if (!isOverdue(task)) return false; }
+      else if (v === "week") { if (!task.due || task.due < today || task.due > dateOffset(7)) return false; }
+      else if (v === "none") { if (task.due) return false; }
+      else if (/^\d{4}-\d{2}-\d{2}$/.test(v)) { if (task.due !== v) return false; }
+      else return false;
+    } else if (op.kind === "is") {
+      const v = op.value;
+      if (v === "done") { if (!task.done) return false; }
+      else if (v === "open") { if (task.done) return false; }
+      else if (v === "doing") { if (!task.doing || task.done) return false; }
+      else if (v === "archived") { if (!task.archived) return false; }
+      else if (v === "overdue") { if (!isOverdue(task)) return false; }
+      else if (v === "recurring") { if (!task.recurrence || task.recurrence === "None") return false; }
+      else return false;
+    } else if (op.kind === "has") {
+      const v = op.value;
+      if (v === "attachment" || v === "attachments") { if (!(task.attachments || []).length) return false; }
+      else if (v === "note" || v === "notes" || v === "description") { if (!(task.description || "").trim()) return false; }
+      else if (v === "subtasks" || v === "subtask" || v === "steps") { if (!(task.subtasks || []).length) return false; }
+      else if (v === "reminder") { if (!task.reminder) return false; }
+      else if (v === "estimate") { if (!task.estimate_minutes) return false; }
+      else if (v === "tags" || v === "tag") { if (!(task.tags || []).length) return false; }
+      else return false;
+    }
+  }
+  if (parsed.words.length) {
+    const hay = [task.title, task.description || "", task.category, ...(task.tags || [])]
+      .join(" ").toLowerCase();
+    for (const w of parsed.words) {
+      if (!hay.includes(w)) return false;
+    }
+  }
+  return true;
+}
+
 function visibleTasks() {
   let list = activeIndexed();
   if (filter === "active") list = list.filter(({ task }) => !task.done);
@@ -1159,11 +1254,8 @@ function visibleTasks() {
   if (categoryFilter !== "All") list = list.filter(({ task }) => task.category === categoryFilter);
   list = tagged(list);
   if (searchText) {
-    const q = searchText.toLowerCase();
-    list = list.filter(({ task }) =>
-      task.title.toLowerCase().includes(q) ||
-      (task.description || "").toLowerCase().includes(q)
-    );
+    const parsed = parseSearchQuery(searchText);
+    list = list.filter(({ task }) => matchSearch(task, parsed));
   }
   if (sortMode === "Priority") {
     list = sortedByPriorityThenDue(list);
@@ -1785,11 +1877,8 @@ function renderArchive() {
   let list = allIndexed().filter(({ task }) => task.archived);
   list = tagged(list);
   if (archiveSearchText) {
-    const q = archiveSearchText.toLowerCase();
-    list = list.filter(({ task }) =>
-      task.title.toLowerCase().includes(q) ||
-      (task.description || "").toLowerCase().includes(q)
-    );
+    const parsed = parseSearchQuery(archiveSearchText);
+    list = list.filter(({ task }) => matchSearch(task, parsed));
   }
   // Newest completed first; a task with no completion date goes last.
   list.sort((a, b) => {
@@ -3889,11 +3978,10 @@ let paletteSelected = 0;
 function paletteMatches(q) {
   const query = q.trim().toLowerCase();
   if (!query) return [];
-  const needle = query.replace(/^#/, "");
-  return allIndexed().filter(({ task }) => {
-    const hay = [task.title, task.description || "", task.category, ...(task.tags || [])].join(" ").toLowerCase();
-    return hay.includes(needle);
-  }).slice(0, 8);
+  // Same operators as the search box (tag:, due:, p1, is:, has:…),
+  // mixed with plain words.
+  const parsed = parseSearchQuery(query);
+  return allIndexed().filter(({ task }) => matchSearch(task, parsed)).slice(0, 8);
 }
 // Commands: things the palette can DO, not just find. Each has a
 // label, a short description, words it answers to, and the work it

@@ -52,7 +52,11 @@ form stays out of the way and the task list is always visible.
   (that switches the sort to Manual)
 - Sub-tasks: break a task into steps, tick them off, see `2/3` on the card
 - Filter by All / Active / Done, search (title and description),
-  filter by category
+  filter by category. Search understands operators, in the search
+  box and in Ctrl+K: `tag:work`, `#work`, `due:today`,
+  `due:overdue`, `due:week`, `p1`/`p2`/`p3` (High/Medium/Low),
+  `cat:work`, `is:done`, `is:open`, `has:attachment`, `has:note` —
+  mixed freely with plain words, all of which must match
 - Bulk actions: tick the small box on several cards (or Ctrl+click,
   Shift+click for a range), then complete, move, tag, reprioritise
   or delete them all at once from the bar at the bottom. Ctrl+Z
