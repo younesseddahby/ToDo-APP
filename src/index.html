@@ -536,6 +536,11 @@
         </label>
       </div>
       <label class="field">
+        <span class="field-label">Blocked by (finish these first)</span>
+        <select class="field-input" id="edit-blocked-by" multiple size="4"></select>
+        <span class="form-note">Ctrl+click to pick several. The task waits in a Blocked section until they are done.</span>
+      </label>
+      <label class="field">
         <span class="field-label">Estimate</span>
         <select class="field-input" id="edit-estimate">
           <option value="">No estimate</option>
@@ -2085,6 +2090,7 @@ function matchSearch(task, parsed) {
       else if (v === "archived") { if (!task.archived) return false; }
       else if (v === "overdue") { if (!isOverdue(task)) return false; }
       else if (v === "recurring") { if (!task.recurrence || task.recurrence === "None") return false; }
+      else if (v === "blocked") { if (!isBlocked(task)) return false; }
       else return false;
     } else if (op.kind === "has") {
       const v = op.value;
@@ -2675,10 +2681,14 @@ function renderToday() {
   // One pass over the active tasks, split into the four groups —
   // instead of re-scanning the whole list once per group.
   const all = activeIndexed();
-  const overdue = tagged(all.filter(({ task }) => isOverdue(task)));
-  const today = tagged(all.filter(({ task }) => isDueToday(task)));
-  const upcoming = tagged(all.filter(({ task }) => isUpcoming(task)));
-  const noDue = tagged(all.filter(({ task }) => !task.due));
+  // Blocked tasks wait in their own section at the bottom: they
+  // cannot start yet, so they stay out of the main groups.
+  const blocked = tagged(all.filter(({ task }) => isBlocked(task)));
+  const unblocked = all.filter(({ task }) => !isBlocked(task));
+  const overdue = tagged(unblocked.filter(({ task }) => isOverdue(task)));
+  const today = tagged(unblocked.filter(({ task }) => isDueToday(task)));
+  const upcoming = tagged(unblocked.filter(({ task }) => isUpcoming(task)));
+  const noDue = tagged(unblocked.filter(({ task }) => !task.due));
   if (overdue.length) {
     box.appendChild(groupSection("Overdue", `${overdue.length} task${overdue.length === 1 ? "" : "s"}`, true, sortedByPriorityThenDue(overdue), true));
   }
@@ -2697,7 +2707,10 @@ function renderToday() {
   if (noDue.length) {
     box.appendChild(groupSection("No due date", `${noDue.length} task${noDue.length === 1 ? "" : "s"}`, false, sortedByPriorityThenDue(noDue), false));
   }
-  if (!overdue.length && !today.length && !upcoming.length && !noDue.length) {
+  if (blocked.length) {
+    box.appendChild(groupSection("⛔ Blocked", `${blocked.length} waiting on another task`, false, sortedByPriorityThenDue(blocked), false));
+  }
+  if (!overdue.length && !today.length && !upcoming.length && !noDue.length && !blocked.length) {
     box.appendChild(emptyNote(tagFilter
       ? `No tasks with #${tagFilter} here.`
       : "Nothing due — add a task above and it will show up here."));
@@ -3315,6 +3328,20 @@ function staleDays(task) {
   return days > 14 ? days : null;
 }
 
+// ---------- Dependencies ----------
+// A task can be blocked by other tasks (by stable id). It is
+// blocked while any blocker exists and is not done; completing
+// (or deleting) the last blocker unblocks it automatically.
+function blockerTasks(task) {
+  if (!task.blocked_by || !task.blocked_by.length) return [];
+  return task.blocked_by
+    .map((id) => tasks.find((t) => t.id === id))
+    .filter((t) => t && !t.done);
+}
+function isBlocked(task) {
+  return !task.done && blockerTasks(task).length > 0;
+}
+
 function buildChips(task) {
   const chips = document.createElement("div");
   chips.className = "chips";
@@ -3349,6 +3376,14 @@ function buildChips(task) {
     chip.className = "chip chip-stale";
     chip.textContent = `sitting ${stale}d`;
     chip.title = `Open since ${fmtDay(task.created_at)} — still needed?`;
+    chips.appendChild(chip);
+  }
+  const blockers = blockerTasks(task);
+  if (!task.done && blockers.length) {
+    const chip = document.createElement("span");
+    chip.className = "chip chip-blocked";
+    chip.textContent = "⛔ Blocked by " + blockers.map((t) => t.title).join(", ");
+    chip.title = "Finish the blocking task first";
     chips.appendChild(chip);
   }
   // Tag chips: clicking one filters the list to that tag (clicking
@@ -3391,7 +3426,8 @@ function taskCard(task, index, opts) {
   const isArchive = !!(opts && opts.archive);
   const card = document.createElement("article");
   card.className = "task-card prio-" + task.priority.toLowerCase() + (task.done ? " done" : "")
-    + (selected.has(index) ? " selected" : "");
+    + (selected.has(index) ? " selected" : "")
+    + (isBlocked(task) ? " blocked" : "");
   card.draggable = !isArchive;
   card.dataset.index = index;
 
@@ -4594,6 +4630,21 @@ function openEdit(index) {
   $("edit-recur-end").value = task.recur_end || "";
   $("edit-recur-limit").value = task.recur_limit ?? "";
   syncRecurOptions("edit");
+  // Blocked-by picker: every other open task (plus current
+  // blockers even if done, so they can be unpicked).
+  const picker = $("edit-blocked-by");
+  picker.innerHTML = "";
+  const currentBlockers = new Set(task.blocked_by || []);
+  for (const other of tasks) {
+    if (other === task || !other.id) continue;
+    if (other.done && !currentBlockers.has(other.id)) continue;
+    if (other.archived && !currentBlockers.has(other.id)) continue;
+    const opt = document.createElement("option");
+    opt.value = other.id;
+    opt.textContent = other.title + (other.done ? " (done)" : "");
+    opt.selected = currentBlockers.has(other.id);
+    picker.appendChild(opt);
+  }
   setEstimateSelect($("edit-estimate"), task.estimate_minutes);
   $("edit-tags").value = (task.tags || []).join(", ");
   $("edit-status").value = task.done ? "done" : (task.doing ? "doing" : "todo");
@@ -4772,6 +4823,8 @@ function buildTaskFromEditForm() {
     recur_count: old.recur_count || 1,
     habit_weekly_target: old.habit_weekly_target ?? null,
     created_at: old.created_at ?? null,
+    id: old.id || "",
+    blocked_by: [...$("edit-blocked-by").selectedOptions].map((o) => o.value),
     subtasks: editSubtasks,
     // The estimate, or null when the select says "No estimate".
     estimate_minutes: editEst === "" ? null : Number(editEst),
@@ -4889,6 +4942,8 @@ function templateToTask(tpl) {
     recur_limit: tpl.recur_limit ?? null, recur_count: 1,
     habit_weekly_target: null,
     created_at: todayStr(),
+    id: "t" + Date.now().toString(16) + Math.random().toString(16).slice(2, 8),
+    blocked_by: [],
     subtasks: (tpl.subtasks || []).map((title) => ({ title, done: false })),
     completed_at: null,
     estimate_minutes: tpl.estimate_minutes ?? null,
@@ -5357,6 +5412,7 @@ function mockStore() {
   window.__mock = {
     tasks: [
       {
+        id: "mock-sems", blocked_by: [],
         title: "Prepare the SEMS soutenance deck",
         // Due today (not in 4 days) so its 45-minute estimate counts
         // toward the day's load in the preview: 45 + 30 = 1h 15m.
@@ -5376,6 +5432,7 @@ function mockStore() {
         ],
       },
       {
+        id: "mock-bd", blocked_by: [],
         title: "Review BD Chapter 1 before class",
         done: false, doing: false, due: d(0), priority: "Medium", category: "Work",
         description: "BD vs SGBD, the 7 functions, Sara's file-based example. The trap: WHERE never filters an aggregate.",
@@ -5387,6 +5444,7 @@ function mockStore() {
         subtasks: [],
       },
       {
+        id: "mock-plants", blocked_by: [],
         title: "Water the plants",
         done: false, doing: false, due: d(0), priority: "Low", category: "Personal",
         description: "Use the green can.",
@@ -5398,6 +5456,7 @@ function mockStore() {
         subtasks: [{ title: "Balcony", done: false }],
       },
       {
+        id: "mock-milk", blocked_by: [],
         title: "Buy milk",
         done: true, doing: false, due: null, priority: "Low", category: "Personal",
         description: "", attachments: [], reminder: null, reminder_fired: false,
@@ -5487,6 +5546,8 @@ async function mockInvoke(cmd, args) {
         recur_limit: inp.recurLimit ?? null, recur_count: 1,
         habit_weekly_target: null,
         created_at: todayStr(),
+        id: "t" + Date.now().toString(16) + Math.random().toString(16).slice(2, 8),
+        blocked_by: [],
         completed_at: null, estimate_minutes: est,
         tracked_seconds: 0, tracking_since: null,
         // Same clean-up as the Rust backend.
@@ -5508,6 +5569,21 @@ async function mockInvoke(cmd, args) {
       }
       // Same rule as the Rust backend: edited tags get cleaned up too.
       t.tags = normalizeTags(t.tags || []);
+      // Same dependency rules as Rust: keep the id, clean the
+      // blocker list, refuse circles.
+      if (!t.id) t.id = m.tasks[args.index].id;
+      t.blocked_by = [...new Set((t.blocked_by || []).filter((id) =>
+        id && id !== t.id && m.tasks.some((o) => o.id === id)))];
+      const seenIds = new Set();
+      const stack = [...t.blocked_by];
+      while (stack.length) {
+        const id = stack.pop();
+        if (id === t.id) fail("That would make the tasks block each other in a circle.");
+        if (seenIds.has(id)) continue;
+        seenIds.add(id);
+        const blocker = m.tasks.find((o) => o.id === id);
+        if (blocker) stack.push(...(blocker.blocked_by || []));
+      }
       // Same rule as the Rust backend: a done task with no date was
       // finished today; a task that is not done has no date. And a
       // done task is never doing.

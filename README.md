@@ -64,6 +64,10 @@ form stays out of the way and the task list is always visible.
   corrupt, it is moved aside untouched and the app offers to restore
   the latest backup instead of starting empty; a warning appears if
   no backup has been made in over a week
+- Dependencies: in the Edit dialog, mark a task "Blocked by" others.
+  Blocked tasks are dimmed, wait in a Blocked section in Today, and
+  unblock automatically when their blockers are done. Circles
+  (A blocks B blocks A) are refused
 - Drag a task by the grip on the left of its card to reorder the list
   (that switches the sort to Manual)
 - Sub-tasks: break a task into steps, tick them off, see `2/3` on the card

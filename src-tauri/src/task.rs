@@ -10,6 +10,19 @@ use std::path::PathBuf;
 use chrono::{NaiveDate, NaiveDateTime};
 use serde::{Deserialize, Serialize};
 
+// A fresh stable task id. Time + process + a counter: unique
+// enough for one person's task list, no extra dependency needed.
+pub fn new_task_id() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!("t{:x}-{:x}-{:x}", nanos, std::process::id(), n)
+}
+
 // How important a task is. High sorts before Medium, Medium before Low.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum Priority {
@@ -456,6 +469,17 @@ pub struct Task {
     // never instantly.
     #[serde(default)]
     pub created_at: Option<NaiveDate>,
+    // A stable identity that survives reordering, editing and
+    // deletion of other tasks — dependencies point at ids, never
+    // at list positions. Old files have no id; on first load each
+    // task gets one (after a safety backup).
+    #[serde(default)]
+    pub id: String,
+    // Ids of tasks that must be finished before this one can
+    // start. Empty means nothing blocks it. A blocker that is
+    // done (or deleted) no longer blocks.
+    #[serde(default)]
+    pub blocked_by: Vec<String>,
 }
 
 #[allow(dead_code)]
@@ -494,6 +518,8 @@ impl Task {
             tags: Vec::new(),
             archived: false,
             created_at: Some(today()),
+            id: new_task_id(),
+            blocked_by: Vec::new(),
         }
     }
 
@@ -688,6 +714,10 @@ impl Task {
             archived: false,
             // A fresh occurrence is new, not stale.
             created_at: Some(today),
+            // A fresh occurrence is its own task, and completing
+            // the old one means it is not blocked any more.
+            id: new_task_id(),
+            blocked_by: Vec::new(),
         })
     }
 }
@@ -1081,6 +1111,77 @@ pub fn stale_days(task: &Task, today: NaiveDate) -> Option<i64> {
     } else {
         None
     }
+}
+
+// Give every task a unique stable id: fill in missing ones and
+// reassign duplicates (the first task keeps the id, later copies
+// get a fresh one). Returns true when anything changed.
+pub fn backfill_ids(tasks: &mut [Task]) -> bool {
+    let mut seen = std::collections::HashSet::new();
+    let mut changed = false;
+    for task in tasks.iter_mut() {
+        if task.id.trim().is_empty() || !seen.insert(task.id.clone()) {
+            task.id = new_task_id();
+            seen.insert(task.id.clone());
+            changed = true;
+        }
+    }
+    changed
+}
+
+// Is this task waiting on an unfinished blocker? A blocker that
+// is done or no longer exists does not block. Done tasks are
+// never blocked.
+pub fn is_blocked(task: &Task, tasks: &[Task]) -> bool {
+    if task.done || task.blocked_by.is_empty() {
+        return false;
+    }
+    task.blocked_by.iter().any(|id| {
+        tasks
+            .iter()
+            .find(|t| &t.id == id)
+            .map(|blocker| !blocker.done)
+            .unwrap_or(false)
+    })
+}
+
+// Would giving `task_id` these blockers make tasks block each
+// other in a circle? Follows blocked_by edges from each proposed
+// blocker; reaching task_id again means a cycle. A task blocking
+// itself is a cycle of one.
+pub fn would_create_cycle(tasks: &[Task], task_id: &str, blocked_by: &[String]) -> bool {
+    let mut stack: Vec<&str> = blocked_by.iter().map(|s| s.as_str()).collect();
+    let mut visited = std::collections::HashSet::new();
+    while let Some(id) = stack.pop() {
+        if id == task_id {
+            return true;
+        }
+        if !visited.insert(id) {
+            continue;
+        }
+        if let Some(task) = tasks.iter().find(|t| t.id == id) {
+            for next in &task.blocked_by {
+                stack.push(next.as_str());
+            }
+        }
+    }
+    false
+}
+
+// Clean a proposed blocked_by list: drop blanks, duplicates, the
+// task itself, and ids that do not exist.
+pub fn clean_blocked_by(tasks: &[Task], task_id: &str, blocked_by: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for id in blocked_by {
+        let id = id.trim();
+        if id.is_empty() || id == task_id || out.iter().any(|x| x == id) {
+            continue;
+        }
+        if tasks.iter().any(|t| t.id == id) {
+            out.push(id.to_string());
+        }
+    }
+    out
 }
 
 // The current local date and time, used for reminders.
@@ -1693,6 +1794,8 @@ pub fn tasks_from_csv(text: &str) -> (Vec<Task>, usize) {
             tags,
             archived: csv_yes(&col(row, "archived")),
             created_at: Some(today()),
+            id: new_task_id(),
+            blocked_by: Vec::new(),
         });
     }
     (tasks, skipped)
@@ -3496,5 +3599,79 @@ mod tests {
         assert!(parse_tasks("").is_err());
         // An empty list is valid — a fresh start, not corruption.
         assert_eq!(parse_tasks("[]").unwrap().len(), 0);
+    }
+
+    fn dep_task(title: &str, id: &str, blocked_by: &[&str]) -> Task {
+        let mut task = Task::new(
+            title.to_string(),
+            None,
+            Priority::Medium,
+            "Other".to_string(),
+            None,
+            Recurrence::None,
+        );
+        task.id = id.to_string();
+        task.blocked_by = blocked_by.iter().map(|s| s.to_string()).collect();
+        task
+    }
+
+    #[test]
+    fn blocked_until_blockers_done() {
+        let mut a = dep_task("A", "a", &[]);
+        let b = dep_task("B", "b", &["a"]);
+        let tasks = vec![a.clone(), b.clone()];
+        assert!(is_blocked(&b, &tasks));
+        a.done = true;
+        let tasks = vec![a, b.clone()];
+        assert!(!is_blocked(&b, &tasks));
+        // A deleted blocker does not block.
+        let tasks = vec![b.clone()];
+        assert!(!is_blocked(&b, &tasks));
+        // A done task is never blocked.
+        let mut done_b = b.clone();
+        done_b.done = true;
+        let tasks = vec![dep_task("A", "a", &[]), done_b.clone()];
+        assert!(!is_blocked(&done_b, &tasks));
+    }
+
+    #[test]
+    fn cycles_are_detected() {
+        // A <- B <- C (C blocked by B, B blocked by A).
+        let tasks = vec![
+            dep_task("A", "a", &[]),
+            dep_task("B", "b", &["a"]),
+            dep_task("C", "c", &["b"]),
+        ];
+        // Making A blocked by C closes the circle.
+        assert!(would_create_cycle(&tasks, "a", &["c".to_string()]));
+        // Self-block is a cycle.
+        assert!(would_create_cycle(&tasks, "a", &["a".to_string()]));
+        // A blocked by an unrelated task is fine.
+        assert!(!would_create_cycle(&tasks, "c", &["a".to_string()]));
+        assert!(!would_create_cycle(&tasks, "a", &[]));
+    }
+
+    #[test]
+    fn backfill_ids_fills_and_dedupes() {
+        let mut tasks: Vec<Task> = serde_json::from_str(
+            r#"[{"title":"Old"},{"title":"Dup","id":"same"},{"title":"Dup2","id":"same"}]"#,
+        )
+        .unwrap();
+        assert!(backfill_ids(&mut tasks));
+        assert!(!tasks[0].id.is_empty());
+        assert_eq!(tasks[1].id, "same");
+        assert_ne!(tasks[2].id, "same");
+        assert!(!backfill_ids(&mut tasks));
+    }
+
+    #[test]
+    fn clean_blocked_by_drops_junk() {
+        let tasks = vec![dep_task("A", "a", &[]), dep_task("B", "b", &[])];
+        let cleaned = clean_blocked_by(
+            &tasks,
+            "b",
+            &["a".into(), "a".into(), "b".into(), "ghost".into(), " ".into()],
+        );
+        assert_eq!(cleaned, vec!["a".to_string()]);
     }
 }

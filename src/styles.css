@@ -969,3 +969,7 @@ select.bulk-input option { color: var(--ink); }
   border: 1px solid var(--border-strong); border-bottom-width: 2px;
   border-radius: 5px; background: var(--paper);
 }
+
+/* ---------- Dependencies ---------- */
+.task-card.blocked { opacity: 0.62; }
+.chip-blocked { color: var(--high-ink); border-color: currentColor; }

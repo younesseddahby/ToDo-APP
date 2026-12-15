@@ -48,10 +48,12 @@ impl AppState {
         // always be restored from Settings.
         let loaded = task::load_tasks_detailed();
         let mut tasks = loaded.tasks;
-        if tasks.iter().any(|t| t.created_at.is_none()) {
+        let needs_migration = tasks.iter().any(|t| t.created_at.is_none() || t.id.trim().is_empty());
+        if needs_migration {
             // Backup first, while the list is still pre-migration.
             let _ = task::write_safety_backup(&tasks);
             task::backfill_created_at(&mut tasks, task::today());
+            task::backfill_ids(&mut tasks);
             save_tasks(&tasks);
         }
         Self {
@@ -253,6 +255,16 @@ fn update_task(
     // page sends none, keep the stored one.
     if task.created_at.is_none() {
         task.created_at = state.tasks[index].created_at;
+    }
+    // Same for the stable id: dependencies point at it.
+    if task.id.trim().is_empty() {
+        task.id = state.tasks[index].id.clone();
+    }
+    // Dependencies: clean the list, and refuse a circle (A blocked
+    // by B blocked by A could never start).
+    task.blocked_by = task::clean_blocked_by(&state.tasks, &task.id, &task.blocked_by);
+    if task::would_create_cycle(&state.tasks, &task.id, &task.blocked_by) {
+        return Err("That would make the tasks block each other in a circle.".to_string());
     }
     // The status rules live on Task (one place): a done task is
     // never doing and keeps (or gains) its completion date; a task
@@ -645,7 +657,42 @@ fn import_tasks(state: State<'_, SharedState>, path: String) -> Result<Vec<Task>
         return Err("No tasks found in that file.".to_string());
     }
     let mut state = state.lock().unwrap();
+    // Imported tasks keep their ids unless one collides with an
+    // existing task (or is missing) — then they get a fresh id,
+    // and dependency references inside the import follow along.
+    let mut taken: std::collections::HashSet<String> =
+        state.tasks.iter().map(|t| t.id.clone()).collect();
+    let mut remap: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    for task in imported.iter_mut() {
+        if task.id.trim().is_empty() || taken.contains(&task.id) {
+            let fresh = task::new_task_id();
+            if !task.id.trim().is_empty() {
+                remap.insert(task.id.clone(), fresh.clone());
+            }
+            task.id = fresh;
+        }
+        taken.insert(task.id.clone());
+        if task.created_at.is_none() {
+            task.created_at = Some(task::today());
+        }
+    }
+    for task in imported.iter_mut() {
+        for blocker in task.blocked_by.iter_mut() {
+            if let Some(fresh) = remap.get(blocker) {
+                *blocker = fresh.clone();
+            }
+        }
+    }
     state.tasks.append(&mut imported);
+    // Drop dependency references that point at nothing (and any
+    // circle an import might have carried in).
+    let all = state.tasks.clone();
+    for task in state.tasks.iter_mut() {
+        task.blocked_by = task::clean_blocked_by(&all, &task.id, &task.blocked_by);
+        if task::would_create_cycle(&all, &task.id, &task.blocked_by) {
+            task.blocked_by.clear();
+        }
+    }
     state.save_tasks();
     Ok(state.tasks.clone())
 }
@@ -780,6 +827,10 @@ fn insert_task(
         return Err("Type a task name first.".to_string());
     }
     let mut state = state.lock().unwrap();
+    let mut task = task;
+    if task.id.trim().is_empty() || state.tasks.iter().any(|t| t.id == task.id) {
+        task.id = task::new_task_id();
+    }
     let index = index.min(state.tasks.len());
     state.tasks.insert(index, task);
     state.save_tasks();
