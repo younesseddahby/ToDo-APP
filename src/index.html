@@ -31,6 +31,7 @@
       <button class="side-item" data-view="stats" type="button"><span class="ico">◔</span><span class="lbl">Statistics</span></button>
       <button class="side-item" data-view="review" type="button"><span class="ico">◷</span><span class="lbl">Weekly review</span></button>
       <button class="side-item" data-view="habits" type="button"><span class="ico">✓</span><span class="lbl">Habits</span></button>
+      <button class="side-item" data-view="planner" type="button"><span class="ico">▥</span><span class="lbl">Day planner</span></button>
     </nav>
 
     <div class="side-label">Lists</div>
@@ -262,6 +263,7 @@
         </form>
         <div id="habit-list"></div>
       </div>
+      <div id="view-planner" class="task-view" hidden></div>
     </div>
 
     <!-- ============ Settings page ============ -->
@@ -1941,6 +1943,160 @@ function renderHabitsView() {
   }
 }
 
+// ---------- Day planner ----------
+// A timeline for today, 06:00–22:00. Click a task in the
+// unplanned list, then click a time slot to place it (snapped to
+// half hours). A block's length is the task's estimate, or 30
+// minutes when it has none. Click a placed block to move it, ×
+// to unplan it.
+const PLANNER_START = 6 * 60;
+const PLANNER_END = 22 * 60;
+const PLANNER_HOUR_PX = 48;
+let plannerPick = null; // task index waiting to be placed
+
+function plannerDuration(task) {
+  return task.estimate_minutes || 30;
+}
+function fmtClock(minutes) {
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  return `${h}:${String(m).padStart(2, "0")}`;
+}
+
+async function setPlanned(index, minutes) {
+  const task = tasks[index];
+  if (!task) return;
+  const updated = minutes === null
+    ? { ...task, planned_date: null, planned_minutes: null }
+    : { ...task, planned_date: todayStr(), planned_minutes: minutes };
+  plannerPick = null;
+  try { tasks = await invoke("update_task", { index, task: updated }); render(); }
+  catch (e) { alert(String(e)); }
+}
+
+function renderPlannerView() {
+  const box = $("view-planner");
+  box.innerHTML = "";
+  const today = todayStr();
+  const planned = tasks
+    .map((task, index) => ({ task, index }))
+    .filter(({ task }) => !task.done && !task.archived
+      && task.planned_date === today && task.planned_minutes !== null
+      && task.planned_minutes !== undefined)
+    .sort((a, b) => a.task.planned_minutes - b.task.planned_minutes);
+  const plannedIdx = new Set(planned.map((p) => p.index));
+  const unplanned = tasks
+    .map((task, index) => ({ task, index }))
+    .filter(({ task, index }) => !task.done && !task.archived && !plannedIdx.has(index)
+      && (!task.due || task.due <= today));
+
+  const totalPlanned = planned.reduce((n, { task }) => n + plannerDuration(task), 0);
+  const now = new Date();
+  const nowMinutes = now.getHours() * 60 + now.getMinutes();
+  const leftToday = Math.max(0, PLANNER_END - Math.max(nowMinutes, PLANNER_START));
+  const summary = document.createElement("p");
+  summary.className = "planner-summary";
+  summary.textContent = planned.length
+    ? `Planned ${fmtMinutes(totalPlanned)} of ${fmtMinutes(PLANNER_END - PLANNER_START)} (06:00–22:00) · ${fmtMinutes(leftToday)} left today.`
+    : "Nothing planned yet — pick a task on the right, then click a time slot.";
+  box.appendChild(summary);
+
+  const layout = document.createElement("div");
+  layout.className = "planner-layout";
+
+  // Timeline with hour rows and absolutely placed blocks.
+  const timeline = document.createElement("div");
+  timeline.className = "planner-timeline";
+  timeline.style.height = ((PLANNER_END - PLANNER_START) / 60) * PLANNER_HOUR_PX + "px";
+  for (let h = PLANNER_START / 60; h < PLANNER_END / 60; h++) {
+    const row = document.createElement("div");
+    row.className = "planner-hour";
+    row.style.top = (h * 60 - PLANNER_START) / 60 * PLANNER_HOUR_PX + "px";
+    row.innerHTML = `<span class="planner-hour-label">${fmtClock(h * 60)}</span>`;
+    timeline.appendChild(row);
+  }
+  // "Now" line.
+  if (nowMinutes >= PLANNER_START && nowMinutes <= PLANNER_END) {
+    const line = document.createElement("div");
+    line.className = "planner-now";
+    line.style.top = (nowMinutes - PLANNER_START) / 60 * PLANNER_HOUR_PX + "px";
+    timeline.appendChild(line);
+  }
+  // Greedy columns so overlapping blocks sit side by side.
+  const colEnds = [];
+  const placed = planned.map(({ task, index }) => {
+    const start = task.planned_minutes;
+    const end = start + plannerDuration(task);
+    let col = colEnds.findIndex((e) => e <= start);
+    if (col === -1) { col = colEnds.length; colEnds.push(end); }
+    else colEnds[col] = end;
+    return { task, index, start, end, col };
+  });
+  const cols = Math.max(1, colEnds.length);
+  for (const { task, index, start, end, col } of placed) {
+    const block = document.createElement("div");
+    block.className = "planner-block" + (plannerPick === index ? " picked" : "");
+    block.style.top = (start - PLANNER_START) / 60 * PLANNER_HOUR_PX + "px";
+    block.style.height = Math.max(24, (end - start) / 60 * PLANNER_HOUR_PX - 2) + "px";
+    block.style.left = `calc(52px + (100% - 56px) * ${col} / ${cols})`;
+    block.style.width = `calc((100% - 56px) / ${cols} - 4px)`;
+    block.title = "Click to move";
+    const label = document.createElement("span");
+    label.className = "planner-block-label";
+    label.textContent = `${fmtClock(start)}–${fmtClock(end)} ${task.title}`;
+    block.appendChild(label);
+    const unplan = document.createElement("button");
+    unplan.className = "planner-unplan";
+    unplan.type = "button";
+    unplan.textContent = "×";
+    unplan.title = "Remove from plan";
+    unplan.setAttribute("aria-label", `Remove ${task.title} from plan`);
+    unplan.addEventListener("click", (e) => { e.stopPropagation(); setPlanned(index, null); });
+    block.appendChild(unplan);
+    block.addEventListener("click", () => {
+      plannerPick = plannerPick === index ? null : index;
+      render();
+    });
+    timeline.appendChild(block);
+  }
+  timeline.addEventListener("click", (e) => {
+    if (plannerPick === null) return;
+    if (e.target.closest(".planner-block")) return;
+    const rect = timeline.getBoundingClientRect();
+    const y = e.clientY - rect.top;
+    const raw = PLANNER_START + (y / PLANNER_HOUR_PX) * 60;
+    const snapped = Math.max(PLANNER_START,
+      Math.min(PLANNER_END - 30, Math.floor(raw / 30) * 30));
+    setPlanned(plannerPick, snapped);
+  });
+  layout.appendChild(timeline);
+
+  // Unplanned list beside the timeline.
+  const side = document.createElement("div");
+  side.className = "planner-side";
+  const sideHead = document.createElement("h2");
+  sideHead.textContent = "Unplanned";
+  side.appendChild(sideHead);
+  if (!unplanned.length) {
+    side.appendChild(emptyNote("Everything due today is planned. 🎉"));
+  }
+  for (const { task, index } of unplanned) {
+    const item = document.createElement("button");
+    item.className = "planner-item" + (plannerPick === index ? " picked" : "");
+    item.type = "button";
+    item.textContent = `${task.title} · ${fmtMinutes(plannerDuration(task))}`
+      + (task.estimate_minutes ? "" : " (default)");
+    item.title = plannerPick === index ? "Click a time slot to place it" : "Pick, then click a time slot";
+    item.addEventListener("click", () => {
+      plannerPick = plannerPick === index ? null : index;
+      render();
+    });
+    side.appendChild(item);
+  }
+  layout.appendChild(side);
+  box.appendChild(layout);
+}
+
 // ---------- Theme ----------
 // The system theme is a nice-to-have: never let it break the whole
 // page if the webview does not offer matchMedia.
@@ -2580,6 +2736,10 @@ function renderHeader() {
       ? "Nothing finished this week yet — finish one task and it shows up here."
       : `${doneWeek} task${doneWeek === 1 ? "" : "s"} finished this week.`;
     prog.hidden = true;
+  } else if (view === "planner") {
+    head.textContent = "Day planner";
+    sub.textContent = "Place today's tasks on the timeline — click a task, then a time slot.";
+    prog.hidden = true;
   } else if (view === "habits") {
     head.textContent = "Habits";
     const n = habitTitles().length;
@@ -2613,6 +2773,7 @@ function renderActiveView() {
   $("view-stats").hidden = view !== "stats";
   $("view-review").hidden = view !== "review";
   $("view-habits").hidden = view !== "habits";
+  $("view-planner").hidden = view !== "planner";
   $("view-tasks-shell").hidden = view === "settings";
   $("view-settings").hidden = view !== "settings";
   // The add card only belongs on the list views — adding a task from
@@ -2630,6 +2791,7 @@ function renderActiveView() {
   else if (view === "stats") renderStatsView();
   else if (view === "review") renderReviewView();
   else if (view === "habits") renderHabitsView();
+  else if (view === "planner") renderPlannerView();
   else if (view === "settings") renderSettings();
 }
 
@@ -4825,6 +4987,8 @@ function buildTaskFromEditForm() {
     created_at: old.created_at ?? null,
     id: old.id || "",
     blocked_by: [...$("edit-blocked-by").selectedOptions].map((o) => o.value),
+    planned_date: old.planned_date ?? null,
+    planned_minutes: old.planned_minutes ?? null,
     subtasks: editSubtasks,
     // The estimate, or null when the select says "No estimate".
     estimate_minutes: editEst === "" ? null : Number(editEst),
@@ -4944,6 +5108,7 @@ function templateToTask(tpl) {
     created_at: todayStr(),
     id: "t" + Date.now().toString(16) + Math.random().toString(16).slice(2, 8),
     blocked_by: [],
+    planned_date: null, planned_minutes: null,
     subtasks: (tpl.subtasks || []).map((title) => ({ title, done: false })),
     completed_at: null,
     estimate_minutes: tpl.estimate_minutes ?? null,
@@ -5288,7 +5453,7 @@ const PALETTE_COMMANDS = [
     ["today", "Today"], ["upcoming", "Upcoming"], ["overdue", "Overdue"],
     ["all", "All tasks"], ["completed", "Completed"], ["board", "Board"],
     ["archive", "Archive"], ["calendar", "Calendar"], ["stats", "Statistics"],
-    ["review", "Weekly review"], ["habits", "Habits"], ["settings", "Settings"],
+    ["review", "Weekly review"], ["habits", "Habits"], ["planner", "Day planner"], ["settings", "Settings"],
   ].map(([name, label]) => ({
     id: "go-" + name, label: "Go to " + label, hint: "Open the " + label + " view",
     keys: "go goto view " + label.toLowerCase(),
@@ -5548,6 +5713,7 @@ async function mockInvoke(cmd, args) {
         created_at: todayStr(),
         id: "t" + Date.now().toString(16) + Math.random().toString(16).slice(2, 8),
         blocked_by: [],
+        planned_date: null, planned_minutes: null,
         completed_at: null, estimate_minutes: est,
         tracked_seconds: 0, tracking_since: null,
         // Same clean-up as the Rust backend.
@@ -5927,7 +6093,7 @@ async function mockInvoke(cmd, args) {
     case "save_view": {
       const v = args.view;
       if (!v.name || !v.name.trim()) fail("Give the view a name.");
-      if (!["today", "upcoming", "overdue", "all", "completed", "board", "archive", "calendar", "stats", "review", "habits"].includes(v.view)) fail("That view does not exist.");
+      if (!["today", "upcoming", "overdue", "all", "completed", "board", "archive", "calendar", "stats", "review", "habits", "planner"].includes(v.view)) fail("That view does not exist.");
       if (!["all", "active", "done"].includes(v.filter)) fail("That filter does not exist.");
       m.views = m.views || [];
       const clean = {

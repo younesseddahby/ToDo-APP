@@ -266,6 +266,12 @@ fn update_task(
     if task::would_create_cycle(&state.tasks, &task.id, &task.blocked_by) {
         return Err("That would make the tasks block each other in a circle.".to_string());
     }
+    // A planned start is minutes from midnight: 0..1440.
+    if let Some(minutes) = task.planned_minutes {
+        if minutes >= 1440 {
+            return Err("Planned time must be within the day.".to_string());
+        }
+    }
     // The status rules live on Task (one place): a done task is
     // never doing and keeps (or gains) its completion date; a task
     // that is not done has no completion date. The same call also

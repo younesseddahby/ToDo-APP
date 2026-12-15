@@ -480,6 +480,13 @@ pub struct Task {
     // done (or deleted) no longer blocks.
     #[serde(default)]
     pub blocked_by: Vec<String>,
+    // Day planner: the day this task is planned for and the start
+    // time as minutes from midnight (9:30 = 570). Both None means
+    // not planned. The duration comes from the estimate.
+    #[serde(default)]
+    pub planned_date: Option<NaiveDate>,
+    #[serde(default)]
+    pub planned_minutes: Option<u32>,
 }
 
 #[allow(dead_code)]
@@ -520,6 +527,8 @@ impl Task {
             created_at: Some(today()),
             id: new_task_id(),
             blocked_by: Vec::new(),
+            planned_date: None,
+            planned_minutes: None,
         }
     }
 
@@ -718,6 +727,8 @@ impl Task {
             // the old one means it is not blocked any more.
             id: new_task_id(),
             blocked_by: Vec::new(),
+            planned_date: None,
+            planned_minutes: None,
         })
     }
 }
@@ -978,9 +989,9 @@ impl SavedView {
         if self.name.trim().is_empty() {
             return Err("Give the view a name.".to_string());
         }
-        const VIEWS: [&str; 9] = [
+        const VIEWS: [&str; 12] = [
             "today", "upcoming", "overdue", "all", "completed", "board", "archive", "calendar",
-            "stats",
+            "stats", "review", "habits", "planner",
         ];
         if !VIEWS.contains(&self.view.as_str()) {
             return Err("That view does not exist.".to_string());
@@ -1796,6 +1807,8 @@ pub fn tasks_from_csv(text: &str) -> (Vec<Task>, usize) {
             created_at: Some(today()),
             id: new_task_id(),
             blocked_by: Vec::new(),
+            planned_date: None,
+            planned_minutes: None,
         });
     }
     (tasks, skipped)

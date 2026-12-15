@@ -68,6 +68,10 @@ form stays out of the way and the task list is always visible.
   Blocked tasks are dimmed, wait in a Blocked section in Today, and
   unblock automatically when their blockers are done. Circles
   (A blocks B blocks A) are refused
+- Day planner: a 06:00–22:00 timeline for today. Click an unplanned
+  task, then a time slot to place it; block length comes from the
+  estimate (30 minutes by default). Shows planned time vs the day,
+  with a "now" line
 - Drag a task by the grip on the left of its card to reorder the list
   (that switches the sort to Manual)
 - Sub-tasks: break a task into steps, tick them off, see `2/3` on the card
