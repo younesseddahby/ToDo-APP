@@ -950,3 +950,22 @@ select.bulk-input option { color: var(--ink); }
   background: var(--high-soft); border-color: var(--high-ink);
 }
 .backup-stale-note { color: var(--high-ink); }
+
+/* ---------- Keyboard navigation ---------- */
+.task-card.kb-focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.shortcuts-box { padding: 20px 22px; }
+.shortcuts-box h2 { margin: 0 0 14px; font-size: 17px; }
+.shortcuts-list {
+  display: grid; grid-template-columns: auto 1fr;
+  gap: 7px 16px; margin: 0; font-size: 14px;
+}
+.shortcuts-list dt { white-space: nowrap; }
+.shortcuts-list dd { margin: 0; color: var(--muted); }
+.shortcuts-list kbd {
+  font-family: inherit; font-size: 12px; padding: 1px 6px;
+  border: 1px solid var(--border-strong); border-bottom-width: 2px;
+  border-radius: 5px; background: var(--paper);
+}

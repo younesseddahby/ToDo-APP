@@ -81,7 +81,10 @@ form stays out of the way and the task list is always visible.
   header print or save exactly what the current view shows (or the
   multi-selected tasks) as a clean checklist; Ctrl+K also has
   "Export list as text"
-- Keyboard: `/` focuses search, `n` starts a new task
+- Keyboard: `j`/`k` (or arrows) move through the list, `Space`/`x`
+  completes, `e` edits, `Enter` opens Focus, `1`/`2`/`3` set
+  priority, `d` deletes, `/` focuses search, `n` starts a new task,
+  `?` shows all shortcuts
 - Sort by priority, by due date, or Manual (the order you dragged them into)
 - Delete a task; Clear completed removes all done tasks
 - A counter shows what is still open, e.g. `2 remaining · 1 done`

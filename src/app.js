@@ -58,6 +58,11 @@ let savedViews = []; // saved filter views, loaded at startup
 let loadError = null;
 let latestBackup = null;
 let backupBannerDismissed = false;
+// Keyboard navigation: the highlighted task (index + its position
+// in the shown list, so the highlight survives the task leaving
+// the view, e.g. after completing it in Today).
+let kbIndex = null;
+let kbPos = 0;
 // Undo / redo: one entry per action the user can take back.
 // { kind: "delete"|"toggle"|"archive"|"restore", index, snapshot?, label }
 let undoStack = [];
@@ -1521,6 +1526,77 @@ function visibleTasks() {
   return list;
 }
 
+// ---------- Keyboard navigation ----------
+// j/k (or arrows) move a highlight through the shown tasks;
+// Space/x completes, e edits, Enter opens Focus, 1-3 set
+// priority, d deletes, ? shows the shortcut help. Keys are
+// ignored while typing (the handler checks) and while a dialog
+// or the palette is open.
+const KB_VIEWS = ["today", "upcoming", "overdue", "all", "completed", "archive", "board"];
+
+function kbOrder() {
+  return lastShown.map((x) => x.index).filter((i) => tasks[i]);
+}
+
+function syncKbHighlight(scroll) {
+  if (kbIndex !== null) {
+    const order = kbOrder();
+    const pos = order.indexOf(kbIndex);
+    if (pos !== -1) {
+      kbPos = pos;
+    } else if (order.length) {
+      // The highlighted task left the view (completed, deleted):
+      // keep the highlight at the same position in the list.
+      kbPos = Math.min(kbPos, order.length - 1);
+      kbIndex = order[kbPos];
+    } else {
+      kbIndex = null;
+    }
+  }
+  document.querySelectorAll(".task-card.kb-focus").forEach((c) => c.classList.remove("kb-focus"));
+  if (kbIndex !== null) {
+    // The same task can have a card in a hidden view too; highlight
+    // the one actually on screen.
+    const cards = [...document.querySelectorAll(`.task-card[data-index="${kbIndex}"]`)];
+    const card = cards.find((c) => !c.closest("[hidden]")) || cards[0];
+    if (card) {
+      card.classList.add("kb-focus");
+      if (scroll && typeof card.scrollIntoView === "function") {
+        card.scrollIntoView({ block: "nearest" });
+      }
+    }
+  }
+}
+
+function kbMove(delta) {
+  if (!KB_VIEWS.includes(view) || focusIndex !== null) return;
+  const order = kbOrder();
+  if (!order.length) return;
+  const pos = kbIndex === null ? -1 : order.indexOf(kbIndex);
+  const next = pos === -1
+    ? (delta > 0 ? 0 : order.length - 1)
+    : Math.max(0, Math.min(order.length - 1, pos + delta));
+  kbPos = next;
+  kbIndex = order[next];
+  syncKbHighlight(true);
+}
+
+async function kbToggle() {
+  if (kbIndex === null || !tasks[kbIndex]) return;
+  const index = kbIndex;
+  pushUndo({ kind: "toggle", index, label: tasks[index].done ? `uncomplete "${tasks[index].title}"` : `complete "${tasks[index].title}"` });
+  try { tasks = await invoke("toggle_task", { index }); render(); }
+  catch (e) { alert(String(e)); }
+}
+
+async function kbSetPriority(priority) {
+  if (kbIndex === null || !tasks[kbIndex]) return;
+  const index = kbIndex;
+  const task = { ...tasks[index], priority };
+  try { tasks = await invoke("update_task", { index, task }); render(); }
+  catch (e) { alert(String(e)); }
+}
+
 // ---------- Backup safety net banner ----------
 // Two cases: tasks.json was corrupt at load (offer the latest
 // backup), or no automatic backup has been made in over a week
@@ -1651,6 +1727,7 @@ function render() {
   }
   document.body.classList.toggle("selecting", selected.size > 0);
   renderBulkBar();
+  syncKbHighlight(false);
   // Sidebar: time tracked today, across all tasks.
   const trackedLine = $("tracked-today-line");
   if (trackedLine) trackedLine.textContent = "Tracked today: " + fmtSeconds(trackedTodaySeconds());
@@ -4659,6 +4736,8 @@ function setView(name) {
   view = name;
   // A selection belongs to the list it was made in.
   clearSelection();
+  kbIndex = null;
+  kbPos = 0;
   document.querySelectorAll(".side-item[data-view]").forEach((b) => {
     b.classList.toggle("active", b.dataset.view === name);
   });
@@ -5262,8 +5341,34 @@ function init() {
       closeImagePreview();
       return;
     }
+    if (e.key === "Escape" && !$("shortcuts-backdrop").hidden) {
+      $("shortcuts-backdrop").hidden = true;
+      return;
+    }
     const tag = (e.target.tagName || "").toLowerCase();
     if (tag === "input" || tag === "textarea" || tag === "select" || e.target.isContentEditable) return;
+    // Keyboard navigation + shortcut help. Plain keys only (no
+    // Ctrl/Cmd/Alt), and never while a dialog or palette is open.
+    if (!e.ctrlKey && !e.metaKey && !e.altKey
+        && $("palette-backdrop").hidden
+        && !document.querySelector("dialog[open]")) {
+      if (e.key === "?") {
+        e.preventDefault();
+        $("shortcuts-backdrop").hidden = false;
+        return;
+      }
+      if (e.key === "j" || e.key === "ArrowDown") { e.preventDefault(); kbMove(1); return; }
+      if (e.key === "k" || e.key === "ArrowUp") { e.preventDefault(); kbMove(-1); return; }
+      if (kbIndex !== null && tasks[kbIndex]) {
+        if (e.key === " " || e.key === "x") { e.preventDefault(); kbToggle(); return; }
+        if (e.key === "e") { e.preventDefault(); openEdit(kbIndex); return; }
+        if (e.key === "Enter") { e.preventDefault(); openFocus(kbIndex); return; }
+        if (e.key === "d") { e.preventDefault(); doDelete(kbIndex); return; }
+        if (e.key === "1") { e.preventDefault(); kbSetPriority("High"); return; }
+        if (e.key === "2") { e.preventDefault(); kbSetPriority("Medium"); return; }
+        if (e.key === "3" || e.key === "4") { e.preventDefault(); kbSetPriority("Low"); return; }
+      }
+    }
     if (e.key === "/") {
       e.preventDefault();
       if (view !== "all") setView("all");
@@ -5357,6 +5462,9 @@ function init() {
   });
   $("palette-backdrop").addEventListener("click", (e) => {
     if (e.target === $("palette-backdrop")) closePalette();
+  });
+  $("shortcuts-backdrop").addEventListener("click", (e) => {
+    if (e.target === $("shortcuts-backdrop")) $("shortcuts-backdrop").hidden = true;
   });
   // The photo preview: close, or open the original file.
   $("image-preview-close").addEventListener("click", closeImagePreview);
