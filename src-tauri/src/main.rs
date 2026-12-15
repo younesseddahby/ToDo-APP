@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use task::{
     export_list_file, export_tasks as export_tasks_to_file,
     export_tasks_csv as export_tasks_csv_to_file,
-    load_settings, load_tasks, load_templates, load_views, normalize_tags, parse_due_date,
+    load_settings, load_templates, load_views, normalize_tags, parse_due_date,
     parse_reminder, save_settings as save_settings_to_disk, save_tasks,
     save_templates as save_templates_to_disk, save_views as save_views_to_disk,
     seconds_today_since, store_attachment, upsert_view, Priority, Recurrence, SavedView, Settings,
@@ -33,6 +33,9 @@ struct AppState {
     settings: Settings,
     templates: Vec<Template>,
     views: Vec<SavedView>,
+    // Set when tasks.json was corrupt at load: the name the bad
+    // file was moved aside to. The page shows a restore offer.
+    load_error: Option<String>,
 }
 
 type SharedState = Arc<Mutex<AppState>>;
@@ -43,7 +46,8 @@ impl AppState {
         // get today as their creation date. A safety backup of the
         // pre-migration list is written first, so the old file can
         // always be restored from Settings.
-        let mut tasks = load_tasks();
+        let loaded = task::load_tasks_detailed();
+        let mut tasks = loaded.tasks;
         if tasks.iter().any(|t| t.created_at.is_none()) {
             // Backup first, while the list is still pre-migration.
             let _ = task::write_safety_backup(&tasks);
@@ -55,6 +59,7 @@ impl AppState {
             settings: load_settings(),
             templates: load_templates(),
             views: load_views(),
+            load_error: loaded.corrupt_file,
         }
     }
 
@@ -81,6 +86,11 @@ impl AppState {
 struct StateDto {
     tasks: Vec<Task>,
     settings: Settings,
+    // Corrupt tasks.json at load (moved-aside file name), if any.
+    load_error: Option<String>,
+    // The newest automatic backup, so the page can offer a
+    // restore and warn when backups go stale.
+    latest_backup: Option<task::BackupInfo>,
 }
 
 // Where the data files live, shown on the Settings page.
@@ -145,6 +155,8 @@ fn get_state(state: State<'_, SharedState>) -> StateDto {
     StateDto {
         tasks: state.tasks.clone(),
         settings: state.settings.clone(),
+        load_error: state.load_error.clone(),
+        latest_backup: task::list_backups().into_iter().next(),
     }
 }
 

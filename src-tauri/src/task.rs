@@ -1139,14 +1139,52 @@ pub fn tasks_path() -> Option<PathBuf> {
 
 // Load the task list from the JSON file.
 // A missing or broken file just means "start with an empty list".
-pub fn load_tasks() -> Vec<Task> {
+// Parse a tasks file's contents. Kept separate from the file
+// reading so the corrupt-file path is testable.
+pub fn parse_tasks(text: &str) -> Result<Vec<Task>, String> {
+    serde_json::from_str(text).map_err(|e| e.to_string())
+}
+
+// What loading the tasks file found. `corrupt_file` is set when
+// the file existed but could not be read as a task list: the bad
+// file is moved aside (never overwritten by a later save) and the
+// page offers to restore the latest automatic backup instead of
+// silently starting empty.
+pub struct LoadResult {
+    pub tasks: Vec<Task>,
+    pub corrupt_file: Option<String>,
+}
+
+pub fn load_tasks_detailed() -> LoadResult {
     let Some(path) = tasks_path() else {
-        return Vec::new();
+        return LoadResult { tasks: Vec::new(), corrupt_file: None };
     };
-    let Ok(contents) = fs::read_to_string(path) else {
-        return Vec::new();
+    let contents = match fs::read_to_string(&path) {
+        Ok(c) => c,
+        // No file yet (first run) is not corruption.
+        Err(_) => return LoadResult { tasks: Vec::new(), corrupt_file: None },
     };
-    serde_json::from_str(&contents).unwrap_or_default()
+    match parse_tasks(&contents) {
+        Ok(tasks) => LoadResult { tasks, corrupt_file: None },
+        Err(_) => {
+            // Move the corrupt file aside with a timestamp, so the
+            // next save cannot destroy whatever might be recovered
+            // from it by hand.
+            let stamp = now().format("%Y%m%d-%H%M%S");
+            let moved_name = format!("tasks-corrupt-{stamp}.json");
+            let moved_path = path.with_file_name(&moved_name);
+            let shown = if fs::rename(&path, &moved_path).is_ok() {
+                moved_name
+            } else {
+                "tasks.json (could not be moved aside)".to_string()
+            };
+            LoadResult { tasks: Vec::new(), corrupt_file: Some(shown) }
+        }
+    }
+}
+
+pub fn load_tasks() -> Vec<Task> {
+    load_tasks_detailed().tasks
 }
 
 // Write the current task list to the JSON file.
@@ -3448,5 +3486,15 @@ mod tests {
             Some(NaiveDate::from_ymd_opt(2026, 1, 1).unwrap())
         );
         assert!(!backfill_created_at(&mut tasks, today));
+    }
+
+    #[test]
+    fn parse_tasks_rejects_corrupt_content() {
+        assert!(parse_tasks(r#"[{"title":"Ok"}]"#).is_ok());
+        assert!(parse_tasks("not json at all").is_err());
+        assert!(parse_tasks(r#"{"title":"not a list"}"#).is_err());
+        assert!(parse_tasks("").is_err());
+        // An empty list is valid — a fresh start, not corruption.
+        assert_eq!(parse_tasks("[]").unwrap().len(), 0);
     }
 }

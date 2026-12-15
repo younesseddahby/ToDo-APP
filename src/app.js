@@ -52,6 +52,12 @@ let settings = {
   tracked_today_seconds: 0,
 };
 let savedViews = []; // saved filter views, loaded at startup
+// Backup safety net: set from get_state at startup. loadError is
+// the moved-aside corrupt file name; latestBackup the newest
+// automatic backup ({ name, date, task_count }).
+let loadError = null;
+let latestBackup = null;
+let backupBannerDismissed = false;
 // Undo / redo: one entry per action the user can take back.
 // { kind: "delete"|"toggle"|"archive"|"restore", index, snapshot?, label }
 let undoStack = [];
@@ -1515,8 +1521,78 @@ function visibleTasks() {
   return list;
 }
 
+// ---------- Backup safety net banner ----------
+// Two cases: tasks.json was corrupt at load (offer the latest
+// backup), or no automatic backup has been made in over a week
+// while tasks exist (a quiet warning). Dismissing hides it for
+// this session only.
+function renderBackupBanner() {
+  const banner = $("backup-banner");
+  if (!banner) return;
+  if (backupBannerDismissed) { banner.hidden = true; return; }
+  if (loadError) {
+    banner.hidden = false;
+    banner.className = "backup-banner danger";
+    const backupNote = latestBackup
+      ? ` Your latest automatic backup is from ${fmtDay(latestBackup.date)} (${latestBackup.task_count ?? "?"} tasks).`
+      : " No automatic backup was found.";
+    banner.innerHTML = "";
+    const text = document.createElement("span");
+    text.textContent = `Your tasks file could not be read, so it was moved aside as ${loadError} and the app started empty.${backupNote}`;
+    banner.appendChild(text);
+    if (latestBackup) {
+      const restore = document.createElement("button");
+      restore.className = "btn btn-primary btn-small";
+      restore.type = "button";
+      restore.textContent = "Restore latest backup";
+      restore.addEventListener("click", async () => {
+        await restoreBackup(latestBackup.name);
+        loadError = null;
+        render();
+      });
+      banner.appendChild(restore);
+    }
+    const dismiss = document.createElement("button");
+    dismiss.className = "btn btn-ghost btn-small";
+    dismiss.type = "button";
+    dismiss.textContent = "Start empty";
+    dismiss.addEventListener("click", () => {
+      loadError = null;
+      backupBannerDismissed = true;
+      render();
+    });
+    banner.appendChild(dismiss);
+    return;
+  }
+  const age = latestBackup && latestBackup.date
+    ? dayNumber(todayStr()) - dayNumber(latestBackup.date)
+    : null;
+  if (tasks.length && (age === null || age > 7)) {
+    banner.hidden = false;
+    banner.className = "backup-banner";
+    banner.innerHTML = "";
+    const text = document.createElement("span");
+    text.textContent = age === null
+      ? "No automatic backup yet — one is saved once a day when tasks change."
+      : `No automatic backup in ${age} days (last: ${fmtDay(latestBackup.date)}). A new one is saved when tasks change.`;
+    banner.appendChild(text);
+    const dismiss = document.createElement("button");
+    dismiss.className = "btn btn-ghost btn-small";
+    dismiss.type = "button";
+    dismiss.textContent = "Dismiss";
+    dismiss.addEventListener("click", () => {
+      backupBannerDismissed = true;
+      render();
+    });
+    banner.appendChild(dismiss);
+    return;
+  }
+  banner.hidden = true;
+}
+
 function render() {
   applyTheme();
+  renderBackupBanner();
   // All counts are over the active tasks — archived ones are not
   // part of any list (except the Archive view, which counts them
   // on its own).
@@ -4318,6 +4394,19 @@ async function refreshBackupList() {
   let backups = [];
   try { backups = await invoke("list_backups", {}); } catch (_) { backups = []; }
   if (empty) empty.hidden = backups.length > 0;
+  // Warn here too when the newest backup is over a week old.
+  const staleNote = $("backup-stale");
+  if (staleNote) {
+    const newest = backups[0];
+    const age = newest && newest.date
+      ? dayNumber(todayStr()) - dayNumber(newest.date) : null;
+    if (age !== null && age > 7) {
+      staleNote.hidden = false;
+      staleNote.textContent = `⚠ No backup in ${age} days — the newest is from ${fmtDay(newest.date)}. A new one is saved automatically when tasks change.`;
+    } else {
+      staleNote.hidden = true;
+    }
+  }
   for (const b of backups) {
     const row = document.createElement("div");
     row.className = "template-row";
@@ -4648,8 +4737,8 @@ function mockStore() {
     views: [],
     // Two sample backups, so the Settings list has something to show.
     backups: [
-      { name: "tasks-2026-12-06-093015.json", date: "2026-12-06", size_bytes: 1840, task_count: 4 },
-      { name: "tasks-2026-12-05-091122.json", date: "2026-12-05", size_bytes: 1712, task_count: 3 },
+      { name: `tasks-${d(-1)}-093015.json`, date: d(-1), size_bytes: 1840, task_count: 4 },
+      { name: `tasks-${d(-2)}-091122.json`, date: d(-2), size_bytes: 1712, task_count: 3 },
     ],
     // One sample template, so the menu has something to show.
     templates: [
@@ -4676,7 +4765,11 @@ async function mockInvoke(cmd, args) {
   const fail = (msg) => { throw new Error(msg); };
   switch (cmd) {
     case "get_state":
-      return ok({ tasks: m.tasks, settings: m.settings });
+      return ok({
+        tasks: m.tasks, settings: m.settings,
+        load_error: m.loadError || null,
+        latest_backup: m.backups && m.backups.length ? m.backups[0] : null,
+      });
     case "get_data_paths":
       return ok({
         tasks: "/home/youss/.local/share/todo-app/tasks.json",
@@ -5469,6 +5562,8 @@ function init() {
     try {
       const state = await invoke("get_state", {});
       tasks = state.tasks || [];
+      loadError = state.load_error || null;
+      latestBackup = state.latest_backup || null;
       settings = { ...settings, ...(state.settings || {}) };
       sortMode = settings.default_sort || "Priority";
       try { dataPaths = await invoke("get_data_paths", {}); } catch (_) {}

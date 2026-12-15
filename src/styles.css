@@ -938,3 +938,15 @@ select.bulk-input option { color: var(--ink); }
 .stale-card { margin-top: 16px; }
 .stale-row { align-items: center; gap: 10px; }
 .stale-actions { display: inline-flex; gap: 6px; margin-left: auto; }
+
+/* ---------- Backup safety net ---------- */
+.backup-banner {
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+  margin: 0 0 14px; padding: 10px 14px; font-size: 14px;
+  background: var(--accent-soft); color: var(--ink);
+  border: 1px solid var(--border); border-radius: var(--radius);
+}
+.backup-banner.danger {
+  background: var(--high-soft); border-color: var(--high-ink);
+}
+.backup-stale-note { color: var(--high-ink); }

@@ -59,6 +59,11 @@ form stays out of the way and the task list is always visible.
 - Stale-task nudge: a task open for more than two weeks gets a
   "sitting Xd" badge, and the weekly review lists stale tasks with
   one-click reschedule/delete
+- Backup safety net: a backup is saved automatically once a day
+  (last 10 kept, restorable in Settings). If the tasks file is ever
+  corrupt, it is moved aside untouched and the app offers to restore
+  the latest backup instead of starting empty; a warning appears if
+  no backup has been made in over a week
 - Drag a task by the grip on the left of its card to reorder the list
   (that switches the sort to Manual)
 - Sub-tasks: break a task into steps, tick them off, see `2/3` on the card
