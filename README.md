@@ -28,7 +28,10 @@ The rest — due date, priority, category, reminder, repeat,
 attachments, estimate, tags — live behind the "Details" link, so the
 form stays out of the way and the task list is always visible.
 
-- Add a task: name, optional description, optional attachments
+- Add a task: name, optional description, optional attachments.
+  Descriptions are markdown notes: **bold**, *italic*, headings,
+  lists, links, code, and tickable `- [ ]` checklists you can tick
+  right on the card
 - Attachments: pick a photo or any file. Photos show as a small
   thumbnail on the card, other files by name. Click one to open it
   with your usual app for that kind of file. Attached files are

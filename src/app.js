@@ -2174,6 +2174,136 @@ function renderCalendar() {
 
 // One row of chips: due, category, priority, estimate, tags,
 // reminder, recurrence.
+// ---------- Markdown notes ----------
+// A small, safe markdown renderer for task descriptions: headings,
+// bold, italic, strikethrough, inline code, fenced code blocks,
+// links (http/https/mailto only), bullet and numbered lists,
+// tickable "- [ ]" checkboxes, blockquotes, horizontal rules.
+// Escape-first: the raw text is HTML-escaped before any transform,
+// so a note can never inject markup — "<script>" in a note shows
+// as text, and a javascript: link never becomes a link.
+function mdInline(escaped) {
+  // Code spans first, held aside so their contents are never
+  // formatted further.
+  const codes = [];
+  let s = escaped.replace(/`([^`]+)`/g, (_, code) => {
+    codes.push(code);
+    return `\u0001${codes.length - 1}\u0002`;
+  });
+  s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+|mailto:[^\s)]+)\)/g,
+    (_, text, url) => `<a href="${url}" target="_blank" rel="noreferrer">${text}</a>`);
+  s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+  s = s.replace(/~~([^~]+)~~/g, "<del>$1</del>");
+  s = s.replace(/\*([^*]+)\*/g, "<em>$1</em>");
+  s = s.replace(/(^|\W)_([^_]+)_(?=\W|$)/g, "$1<em>$2</em>");
+  s = s.replace(/\u0001(\d+)\u0002/g, (_, i) => `<code>${codes[Number(i)]}</code>`);
+  return s;
+}
+
+function renderMarkdown(text) {
+  const lines = String(text || "").split("\n");
+  const out = [];
+  let list = null; // "ul" | "ol" while inside a list
+  let para = [];
+  const flushPara = () => {
+    if (para.length) {
+      out.push(`<p>${para.map((l) => mdInline(esc(l))).join("<br>")}</p>`);
+      para = [];
+    }
+  };
+  const closeList = () => {
+    if (list) { out.push(`</${list}>`); list = null; }
+  };
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const trimmed = line.trim();
+    // Fenced code block: everything until the closing fence is
+    // shown verbatim (escaped).
+    if (trimmed.startsWith("```")) {
+      flushPara(); closeList();
+      const buf = [];
+      i++;
+      while (i < lines.length && !lines[i].trim().startsWith("```")) {
+        buf.push(lines[i]);
+        i++;
+      }
+      out.push(`<pre><code>${esc(buf.join("\n"))}</code></pre>`);
+      continue;
+    }
+    if (!trimmed) { flushPara(); closeList(); continue; }
+    const heading = trimmed.match(/^(#{1,6})\s+(.*)$/);
+    if (heading) {
+      flushPara(); closeList();
+      const level = Math.min(3 + heading[1].length - 1, 6);
+      out.push(`<h${level}>${mdInline(esc(heading[2]))}</h${level}>`);
+      continue;
+    }
+    if (/^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
+      flushPara(); closeList();
+      out.push("<hr>");
+      continue;
+    }
+    if (trimmed.startsWith("> ")) {
+      flushPara(); closeList();
+      out.push(`<blockquote>${mdInline(esc(trimmed.slice(2)))}</blockquote>`);
+      continue;
+    }
+    const check = line.match(/^\s*[-*]\s+\[( |x|X)\]\s+(.*)$/);
+    if (check) {
+      flushPara();
+      if (list !== "ul") { closeList(); out.push('<ul class="md-checks">'); list = "ul"; }
+      const done = check[1].toLowerCase() === "x";
+      out.push(
+        `<li class="md-check${done ? " done" : ""}">` +
+        `<input type="checkbox" data-md-line="${i}"${done ? " checked" : ""} aria-label="Toggle checklist item">` +
+        `<span>${mdInline(esc(check[2]))}</span></li>`
+      );
+      continue;
+    }
+    const bullet = line.match(/^\s*[-*]\s+(.*)$/);
+    if (bullet) {
+      flushPara();
+      if (list !== "ul") { closeList(); out.push("<ul>"); list = "ul"; }
+      out.push(`<li>${mdInline(esc(bullet[1]))}</li>`);
+      continue;
+    }
+    const numbered = line.match(/^\s*\d+[.)]\s+(.*)$/);
+    if (numbered) {
+      flushPara();
+      if (list !== "ol") { closeList(); out.push("<ol>"); list = "ol"; }
+      out.push(`<li>${mdInline(esc(numbered[1]))}</li>`);
+      continue;
+    }
+    closeList();
+    para.push(line);
+  }
+  flushPara(); closeList();
+  return out.join("");
+}
+
+// Tick a "- [ ]" line in a task's note: the line in the stored
+// text flips, so the note itself stays the source of truth.
+async function toggleMdCheckbox(index, lineNo) {
+  const task = tasks[index];
+  if (!task) return;
+  const lines = String(task.description || "").split("\n");
+  const line = lines[lineNo];
+  if (line === undefined) return;
+  const m = line.match(/^(\s*[-*]\s+\[)( |x|X)(\]\s+.*)$/);
+  if (!m) return;
+  lines[lineNo] = m[1] + (m[2].toLowerCase() === "x" ? " " : "x") + m[3];
+  const updated = { ...task, description: lines.join("\n") };
+  try { tasks = await invoke("update_task", { index, task: updated }); render(); }
+  catch (e) { alert(String(e)); }
+}
+
+// Wire the checkboxes inside a rendered note.
+function wireMdCheckboxes(container, index) {
+  container.querySelectorAll("input[data-md-line]").forEach((box) => {
+    box.addEventListener("change", () => toggleMdCheckbox(index, Number(box.dataset.mdLine)));
+  });
+}
+
 function buildChips(task) {
   const chips = document.createElement("div");
   chips.className = "chips";
@@ -2317,11 +2447,19 @@ function taskCard(task, index, opts) {
   }
 
   if (task.description) {
-    const desc = document.createElement("p");
-    desc.className = "task-desc";
+    // Notes are markdown. A long note starts as a plain-text
+    // preview; expanding (or a short note) renders the markdown,
+    // checkboxes included.
     const full = task.description;
-    const shown = expandedDesc.has(index) || full.length <= 140 ? full : full.slice(0, 140) + "…";
-    desc.textContent = shown;
+    const expanded = expandedDesc.has(index) || full.length <= 140;
+    const desc = document.createElement("div");
+    desc.className = "task-desc md";
+    if (expanded) {
+      desc.innerHTML = renderMarkdown(full);
+      wireMdCheckboxes(desc, index);
+    } else {
+      desc.textContent = full.slice(0, 140) + "…";
+    }
     if (full.length > 140) {
       const link = document.createElement("button");
       link.className = "more-link";
@@ -2891,8 +3029,10 @@ function renderFocus() {
   h.textContent = task.title;
   box.appendChild(h);
   if (task.description) {
-    const p = document.createElement("p");
-    p.textContent = task.description;
+    const p = document.createElement("div");
+    p.className = "md";
+    p.innerHTML = renderMarkdown(task.description);
+    wireMdCheckboxes(p, focusIndex);
     box.appendChild(p);
   }
   const chips = buildChips(task);
