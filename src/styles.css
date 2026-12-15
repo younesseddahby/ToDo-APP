@@ -911,3 +911,24 @@ select.bulk-input option { color: var(--ink); }
 }
 .habit-goal-select { width: auto; display: inline-block; padding: 4px 8px; }
 .habit-goal-progress { color: var(--accent-ink); font-weight: 600; }
+
+/* ---------- Print / export list ---------- */
+.head-actions { display: flex; gap: 6px; align-items: flex-start; }
+#print-area { display: none; }
+@media print {
+  body > *:not(#print-area) { display: none !important; }
+  #print-area {
+    display: block; color: #000; background: #fff;
+    font-family: Georgia, "Times New Roman", serif;
+    padding: 24px; max-width: 720px;
+  }
+  #print-area h1 { font-size: 24px; margin: 0 0 4px; }
+  .print-date { color: #555; margin: 0 0 18px; font-size: 13px; }
+  .print-task { margin: 0 0 12px; page-break-inside: avoid; }
+  .print-title { font-size: 16px; }
+  .print-task.done .print-title { color: #777; text-decoration: line-through; }
+  .print-meta { color: #555; font-size: 13px; }
+  .print-sub { margin: 3px 0 0 26px; font-size: 14px; }
+  .print-note { margin: 4px 0 0 26px; font-size: 14px; color: #333; }
+  .print-note .md-check input { display: none; }
+}

@@ -1338,6 +1338,33 @@ pub fn export_tasks(tasks: &[Task]) -> Option<PathBuf> {
     Some(path)
 }
 
+// A list export file name from the page: only a plain file name
+// ending in .md or .txt, no folders, no leading dot. Anything
+// else is refused, so the page can never write outside the data
+// folder through this command.
+pub fn valid_list_export_name(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    (lower.ends_with(".md") || lower.ends_with(".txt"))
+        && name.len() > 3
+        && !name.starts_with('.')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
+// Write one exported list (Markdown or plain text, composed by the
+// page from the current view) into the data folder.
+pub fn export_list_file(name: &str, content: &str) -> Option<PathBuf> {
+    if !valid_list_export_name(name) {
+        return None;
+    }
+    let dir = dirs::data_dir()?.join("todo-app");
+    fs::create_dir_all(&dir).ok()?;
+    let path = dir.join(name);
+    fs::write(&path, content).ok()?;
+    Some(path)
+}
+
 // One CSV field: quoted (with doubled quotes) when it contains a
 // comma, a quote or a line break, plain otherwise.
 pub fn csv_field(value: &str) -> String {
@@ -3326,5 +3353,17 @@ mod tests {
         .unwrap();
         assert_eq!(tasks[0].recur_limit, None);
         assert_eq!(tasks[0].recur_count, 1);
+    }
+
+    #[test]
+    fn list_export_name_is_a_plain_md_or_txt_file() {
+        assert!(valid_list_export_name("today-2026-12-15.md"));
+        assert!(valid_list_export_name("list.txt"));
+        assert!(!valid_list_export_name("../tasks.json"));
+        assert!(!valid_list_export_name("a/b.md"));
+        assert!(!valid_list_export_name(".hidden.md"));
+        assert!(!valid_list_export_name("tasks.json"));
+        assert!(!valid_list_export_name("no-extension"));
+        assert!(!valid_list_export_name("sp ace.md"));
     }
 }

@@ -11,7 +11,8 @@ use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 use task::{
-    export_tasks as export_tasks_to_file, export_tasks_csv as export_tasks_csv_to_file,
+    export_list_file, export_tasks as export_tasks_to_file,
+    export_tasks_csv as export_tasks_csv_to_file,
     load_settings, load_tasks, load_templates, load_views, normalize_tags, parse_due_date,
     parse_reminder, save_settings as save_settings_to_disk, save_tasks,
     save_templates as save_templates_to_disk, save_views as save_views_to_disk,
@@ -575,6 +576,16 @@ fn save_settings(state: State<'_, SharedState>, settings: Settings) -> Result<()
     Ok(())
 }
 
+// Export the current list as a Markdown or plain-text file. The
+// page composes the content from what it is showing; the file
+// name is checked so it can only ever land in the data folder.
+#[tauri::command]
+fn export_list(name: String, content: String) -> Result<String, String> {
+    export_list_file(&name, &content)
+        .map(|p| p.to_string_lossy().to_string())
+        .ok_or_else(|| "Could not write the export file.".to_string())
+}
+
 #[tauri::command]
 fn export_tasks(state: State<'_, SharedState>) -> Result<String, String> {
     let state = state.lock().unwrap();
@@ -1067,6 +1078,7 @@ fn main() {
             attachment_image,
             save_settings,
             export_tasks,
+            export_list,
             import_tasks,
             list_backups,
             restore_backup,

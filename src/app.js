@@ -437,6 +437,114 @@ async function redo() {
   } catch (e) { alert(String(e)); }
 }
 
+// ---------- Print / export the current list ----------
+// The tasks the current view is showing. List views track what
+// they rendered (lastShown); other views export the open tasks.
+// A multi-selection wins over both.
+function currentList() {
+  const title = ($("head-title").textContent || "Tasks").trim() || "Tasks";
+  const listViews = ["today", "upcoming", "overdue", "all", "completed", "archive"];
+  let indices;
+  if (selected.size) {
+    indices = [...selected].filter((i) => tasks[i]).sort((a, b) => a - b);
+  } else if (listViews.includes(view) && lastShown.length) {
+    indices = lastShown.map((x) => x.index).filter((i) => tasks[i]);
+  } else {
+    indices = tasks
+      .map((t, i) => [t, i])
+      .filter(([t]) => !t.done && !t.archived)
+      .map(([, i]) => i);
+  }
+  return { title, indices };
+}
+
+function listMeta(task) {
+  const bits = [];
+  if (task.due) bits.push("due " + task.due);
+  if (task.priority && task.priority !== "Medium") bits.push(task.priority);
+  if (task.category) bits.push(task.category);
+  for (const tag of task.tags || []) bits.push("#" + tag);
+  if (task.estimate_minutes) bits.push("~" + fmtMinutes(task.estimate_minutes));
+  return bits;
+}
+
+function buildListMarkdown(title, indices) {
+  const lines = [`# ${title}`, "", `Exported ${todayStr()} · ${indices.length} task${indices.length === 1 ? "" : "s"}`, ""];
+  for (const i of indices) {
+    const task = tasks[i];
+    if (!task) continue;
+    const meta = listMeta(task);
+    lines.push(`- [${task.done ? "x" : " "}] ${task.title}${meta.length ? ` (${meta.join(" · ")})` : ""}`);
+    for (const sub of task.subtasks || []) {
+      lines.push(`  - [${sub.done ? "x" : " "}] ${sub.title}`);
+    }
+    if (task.description) {
+      for (const line of task.description.split("\n")) {
+        lines.push(line ? `  ${line}` : "");
+      }
+    }
+  }
+  return lines.join("\n") + "\n";
+}
+
+function buildListText(title, indices) {
+  const lines = [title, `Exported ${todayStr()} · ${indices.length} task${indices.length === 1 ? "" : "s"}`, ""];
+  for (const i of indices) {
+    const task = tasks[i];
+    if (!task) continue;
+    const meta = listMeta(task);
+    lines.push(`${task.done ? "[x]" : "[ ]"} ${task.title}${meta.length ? ` (${meta.join(" · ")})` : ""}`);
+    for (const sub of task.subtasks || []) {
+      lines.push(`    ${sub.done ? "[x]" : "[ ]"} ${sub.title}`);
+    }
+    if (task.description) {
+      for (const line of task.description.split("\n")) {
+        lines.push(line ? `    ${line}` : "");
+      }
+    }
+  }
+  return lines.join("\n") + "\n";
+}
+
+async function exportCurrentList(format) {
+  const { title, indices } = currentList();
+  if (!indices.length) { showToast("Nothing to export in this view."); return; }
+  const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "list";
+  const name = `${slug}-${todayStr()}.${format}`;
+  const content = format === "md"
+    ? buildListMarkdown(title, indices)
+    : buildListText(title, indices);
+  try {
+    const path = await invoke("export_list", { name, content });
+    showToast("Exported to " + path);
+  } catch (e) { alert(String(e)); }
+}
+
+// Fill the print-only area with a clean version of the list, then
+// print. The print stylesheet hides the whole app and shows only
+// this area, so the page comes out as a plain checklist.
+function printCurrentList() {
+  const { title, indices } = currentList();
+  if (!indices.length) { showToast("Nothing to print in this view."); return; }
+  const area = $("print-area");
+  const rows = indices.map((i) => {
+    const task = tasks[i];
+    const meta = listMeta(task);
+    const subs = (task.subtasks || []).map((sub) =>
+      `<div class="print-sub">${sub.done ? "☑" : "☐"} ${esc(sub.title)}</div>`).join("");
+    const note = task.description
+      ? `<div class="print-note md">${renderMarkdown(task.description)}</div>` : "";
+    return `<div class="print-task${task.done ? " done" : ""}">
+      <div class="print-title">${task.done ? "☑" : "☐"} ${esc(task.title)}${meta.length ? ` <span class="print-meta">${esc(meta.join(" · "))}</span>` : ""}</div>
+      ${subs}${note}
+    </div>`;
+  }).join("");
+  area.innerHTML = `<h1>${esc(title)}</h1>
+    <p class="print-date">${esc(fmtDay(todayStr()))} · ${indices.length} task${indices.length === 1 ? "" : "s"}</p>
+    ${rows}`;
+  window.print();
+}
+
 // ---------- Bulk actions (multi-select) ----------
 // Tick the small box on a card (or Ctrl/Cmd+click it; Shift+click
 // selects the range since the last tick). The bar at the bottom
@@ -4249,6 +4357,21 @@ const PALETTE_COMMANDS = [
     },
   },
   {
+    id: "print-list", label: "Print current list", hint: "Print what this view shows",
+    keys: "print list paper",
+    run() { printCurrentList(); },
+  },
+  {
+    id: "export-list-md", label: "Export list as Markdown", hint: "Save this view as a .md file",
+    keys: "export markdown md list",
+    run() { exportCurrentList("md"); },
+  },
+  {
+    id: "export-list-txt", label: "Export list as text", hint: "Save this view as a .txt file",
+    keys: "export text txt list",
+    run() { exportCurrentList("txt"); },
+  },
+  {
     id: "add-habit", label: "Add habit", hint: "Add a daily habit",
     keys: "habit daily",
     run() {
@@ -4769,6 +4892,9 @@ async function mockInvoke(cmd, args) {
       return ok(null);
     case "export_tasks":
       return ok("/home/youss/.local/share/todo-app/tasks-export.json");
+    case "export_list":
+      m.lastExport = { name: args.name, content: args.content };
+      return ok("/home/youss/.local/share/todo-app/" + args.name);
     case "list_backups":
       return ok(m.backups || []);
     case "restore_backup": {
@@ -5100,6 +5226,8 @@ function init() {
   $("btn-save-view").addEventListener("click", saveCurrentView);
 
   // Bulk action bar (multi-select).
+  $("btn-print-list").addEventListener("click", printCurrentList);
+  $("btn-export-list").addEventListener("click", () => exportCurrentList("md"));
   $("bulk-complete").addEventListener("click", () => bulkAction("complete", "", "Completed"));
   $("bulk-delete").addEventListener("click", () => bulkAction("delete", "", "Deleted"));
   $("bulk-move").addEventListener("click", () => {

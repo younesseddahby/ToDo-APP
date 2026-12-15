@@ -69,6 +69,10 @@ form stays out of the way and the task list is always visible.
   Shift+click for a range), then complete, move, tag, reprioritise
   or delete them all at once from the bar at the bottom. Ctrl+Z
   undoes a bulk action like any other
+- Print / export a list: the Print and Export .md buttons in the
+  header print or save exactly what the current view shows (or the
+  multi-selected tasks) as a clean checklist; Ctrl+K also has
+  "Export list as text"
 - Keyboard: `/` focuses search, `n` starts a new task
 - Sort by priority, by due date, or Manual (the order you dragged them into)
 - Delete a task; Clear completed removes all done tasks
