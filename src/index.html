@@ -5094,6 +5094,14 @@ async function saveEditAsTemplate() {
 // A one-line summary of what a template creates, e.g.
 // "Work · #review · ~30 min · due in 7 days".
 function templateSummary(t) {
+  if (t.items && t.items.length) {
+    const offsets = t.items
+      .map((i) => i.due_offset_days)
+      .filter((d) => d !== null && d !== undefined);
+    const span = offsets.length
+      ? ` · due +${Math.min(...offsets)}d to +${Math.max(...offsets)}d` : "";
+    return `${t.items.length} tasks${span}`;
+  }
   const parts = [];
   if (t.category) parts.push(t.category);
   const tags = (t.tags || []).map((tag) => "#" + tag);
@@ -5134,6 +5142,7 @@ function taskToTemplate(task) {
     recurrence: task.recurrence,
     recur_limit: task.recur_limit ?? null,
     due_offset_days: offset == null ? null : Math.max(0, offset),
+    items: [],
   };
 }
 
@@ -5187,11 +5196,58 @@ async function saveTaskAsTemplate(task, errorEl) {
   }
 }
 
+// Build a project template from several tasks: each keeps its
+// shape, due dates become relative offsets (+1d, +3d, +1w…).
+function tasksToTemplate(name, indices) {
+  return {
+    name,
+    title: "", description: "", priority: "Medium", category: "Other",
+    tags: [], estimate_minutes: null, subtasks: [],
+    recurrence: "None", recur_limit: null, due_offset_days: null,
+    items: indices.map((i) => {
+      const task = tasks[i];
+      const offset = daysUntil(task.due);
+      return {
+        title: task.title,
+        description: task.description || "",
+        priority: task.priority,
+        category: task.category,
+        tags: normalizeTags(task.tags || []),
+        estimate_minutes: task.estimate_minutes ?? null,
+        subtasks: (task.subtasks || []).map((s) => s.title),
+        due_offset_days: offset == null ? null : Math.max(0, offset),
+      };
+    }),
+  };
+}
+
+async function saveSelectedAsTemplate() {
+  const indices = [...selected].filter((i) => tasks[i]).sort((a, b) => a - b);
+  if (!indices.length) return;
+  const name = window.prompt(
+    `Name this project template (${indices.length} tasks, due dates become relative):`,
+    "");
+  if (!name || !name.trim()) return;
+  try {
+    templates = await invoke("save_template", {
+      template: tasksToTemplate(name.trim(), indices),
+    });
+    clearSelection();
+    renderTemplateMenu();
+    renderTemplateList();
+    render();
+    showToast(`Template "${name.trim()}" saved — ${indices.length} tasks.`);
+  } catch (e) { alert(String(e)); }
+}
+
 async function useTemplate(name) {
   try {
+    const before = tasks.length;
     tasks = await invoke("use_template", { name });
     $("template-menu").hidden = true;
     render();
+    const made = tasks.length - before;
+    if (made > 1) showToast(`Created ${made} tasks from "${name}".`);
   } catch (e) { alert(String(e)); }
 }
 
@@ -6106,6 +6162,16 @@ async function mockInvoke(cmd, args) {
         recurrence: tpl.recurrence || "None",
         recur_limit: tpl.recur_limit ?? null,
         due_offset_days: tpl.due_offset_days ?? null,
+        items: (tpl.items || []).map((item) => ({
+          title: item.title || "",
+          description: item.description || "",
+          priority: item.priority || "Medium",
+          category: item.category || "Other",
+          tags: normalizeTags(item.tags || []),
+          estimate_minutes: item.estimate_minutes ?? null,
+          subtasks: (item.subtasks || []).map((t) => String(t)),
+          due_offset_days: item.due_offset_days ?? null,
+        })),
       };
       // Same name overwrites the template that is there; a new name
       // appends it.
@@ -6120,7 +6186,13 @@ async function mockInvoke(cmd, args) {
     case "use_template": {
       const tpl = m.templates.find((t) => t.name === args.name);
       if (!tpl) fail("That template is no longer there.");
-      m.tasks.push(templateToTask(tpl));
+      if (tpl.items && tpl.items.length) {
+        for (const item of tpl.items) {
+          m.tasks.push(templateToTask({ ...item, recurrence: "None", recur_limit: null }));
+        }
+      } else {
+        m.tasks.push(templateToTask(tpl));
+      }
       return ok(m.tasks);
     }
     case "start_timer": {
@@ -6406,6 +6478,7 @@ function init() {
   $("btn-print-list").addEventListener("click", printCurrentList);
   $("btn-export-list").addEventListener("click", () => exportCurrentList("md"));
   $("bulk-complete").addEventListener("click", () => bulkAction("complete", "", "Completed"));
+  $("bulk-template").addEventListener("click", saveSelectedAsTemplate);
   $("bulk-delete").addEventListener("click", () => bulkAction("delete", "", "Deleted"));
   $("bulk-move").addEventListener("click", () => {
     const v = $("bulk-category").value.trim();
@@ -6645,6 +6718,7 @@ if (document.readyState === "loading") {
     </select>
     <button class="bulk-btn" id="bulk-set-priority" type="button">Set priority</button>
   </span>
+  <button class="bulk-btn" id="bulk-template" type="button" title="Save the selected tasks as a reusable project template">Save as template</button>
   <button class="bulk-btn bulk-danger" id="bulk-delete" type="button">Delete</button>
   <button class="bulk-btn" id="bulk-clear" type="button" aria-label="Clear selection">✕</button>
 </div>

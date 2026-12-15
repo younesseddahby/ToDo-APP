@@ -816,6 +816,9 @@ fn save_template(
     template.name = template.name.trim().to_string();
     // Tags get the same clean-up as on a task.
     template.tags = normalize_tags(&template.tags);
+    for item in template.items.iter_mut() {
+        item.tags = normalize_tags(&item.tags);
+    }
     let mut state = state.lock().unwrap();
     // Same name overwrites the template that is there; a new name
     // appends it.
@@ -843,8 +846,10 @@ fn use_template(state: State<'_, SharedState>, name: String) -> Result<Vec<Task>
         .iter()
         .find(|t| t.name == name)
         .ok_or_else(|| "That template is no longer there.".to_string())?;
-    let task = template.to_task(task::today());
-    state.tasks.push(task);
+    // A project template creates all its tasks at once, due
+    // dates relative to today; a classic template creates one.
+    let mut created = template.to_tasks(task::today());
+    state.tasks.append(&mut created);
     state.save_tasks();
     Ok(state.tasks.clone())
 }

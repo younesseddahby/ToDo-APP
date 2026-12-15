@@ -170,6 +170,11 @@ forward by the same number of days it had when you saved it, so a
 template never creates an overdue task. Templates are managed in
 Settings.
 
+Project templates: multi-select several tasks and choose "Save as
+template" in the bulk bar. The whole set is saved with relative due
+dates (+1d, +3d, +1w…); applying it recreates every task with dates
+relative to that day.
+
 ## Archive
 
 Done tasks can be archived instead of deleted — they leave every view
@@ -226,7 +231,7 @@ reminder, no repeat, no sub-tasks, no tags, no estimate.
   without building the app.
 - `src-tauri/` — the Rust backend: `src/task.rs` (the data model —
   tasks, priorities, recurrence, sub-tasks, attachments, tags,
-  templates, settings, JSON storage; 40 tests) and `src/main.rs`
+  templates, settings, JSON storage; 81 tests) and `src/main.rs`
   (the Tauri commands the page calls, plus the reminder thread).
   `tauri.conf.json` is the app config, `capabilities/default.json`
   the permissions.

@@ -876,6 +876,27 @@ pub struct Template {
     // Days from today when a task is created from the template
     // (7 = due next week). None means "no due date".
     pub due_offset_days: Option<i64>,
+    // Project templates: several tasks at once, each with its own
+    // relative due date (+1d, +3d, +1w…). Empty means a classic
+    // single-task template (the fields above). Old template files
+    // have no items and keep working as single tasks.
+    #[serde(default)]
+    pub items: Vec<TemplateItem>,
+}
+
+// One task inside a project template. Its due date is relative:
+// due_offset_days from the day the template is applied.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct TemplateItem {
+    pub title: String,
+    pub description: String,
+    pub priority: Priority,
+    pub category: String,
+    pub tags: Vec<String>,
+    pub estimate_minutes: Option<u32>,
+    pub subtasks: Vec<String>,
+    pub due_offset_days: Option<i64>,
 }
 
 #[allow(dead_code)]
@@ -898,6 +919,7 @@ impl Template {
             recurrence: task.recurrence,
             recur_limit: task.recur_limit,
             due_offset_days,
+            items: Vec::new(),
         }
     }
 
@@ -909,6 +931,13 @@ impl Template {
         }
         validate_estimate_minutes(self.estimate_minutes)
             .map_err(|_| "Estimate must be between 1 and 1440 minutes.".to_string())?;
+        for item in &self.items {
+            if item.title.trim().is_empty() {
+                return Err("Every template task needs a name.".to_string());
+            }
+            validate_estimate_minutes(item.estimate_minutes)
+                .map_err(|_| "Estimate must be between 1 and 1440 minutes.".to_string())?;
+        }
         Ok(())
     }
 
@@ -943,6 +972,69 @@ impl Template {
             .map(|t| SubTask::new(t.clone()))
             .collect();
         task
+    }
+
+    // Build a project template from several tasks: each keeps its
+    // shape, and its due date becomes "N days from today" (a past
+    // due date counts as today, no due date stays none).
+    pub fn from_tasks(name: String, tasks: &[Task], today: NaiveDate) -> Self {
+        let items = tasks
+            .iter()
+            .map(|task| TemplateItem {
+                title: task.title.clone(),
+                description: task.description.clone(),
+                priority: task.priority,
+                category: task.category.clone(),
+                tags: normalize_tags(&task.tags),
+                estimate_minutes: task.estimate_minutes,
+                subtasks: task.subtasks.iter().map(|s| s.title.clone()).collect(),
+                due_offset_days: task.due.map(|due| (due - today).num_days().max(0)),
+            })
+            .collect();
+        Self {
+            name,
+            items,
+            ..Self::default()
+        }
+    }
+
+    // Create the fresh tasks this template makes: one per item
+    // (due dates relative to today), or the single classic task
+    // when there are no items.
+    pub fn to_tasks(&self, today: NaiveDate) -> Vec<Task> {
+        if self.items.is_empty() {
+            return vec![self.to_task(today)];
+        }
+        self.items
+            .iter()
+            .map(|item| {
+                let due = item.due_offset_days.and_then(|days| {
+                    today.checked_add_days(chrono::Days::new(days.max(0) as u64))
+                });
+                let mut task = Task::new(
+                    item.title.clone(),
+                    due,
+                    item.priority,
+                    if item.category.trim().is_empty() {
+                        "Other".to_string()
+                    } else {
+                        item.category.trim().to_string()
+                    },
+                    None,
+                    Recurrence::None,
+                );
+                task.description = item.description.clone();
+                task.tags = normalize_tags(&item.tags);
+                task.estimate_minutes =
+                    validate_estimate_minutes(item.estimate_minutes).unwrap_or(None);
+                task.subtasks = item
+                    .subtasks
+                    .iter()
+                    .map(|t| SubTask::new(t.clone()))
+                    .collect();
+                task
+            })
+            .collect()
     }
 }
 
@@ -2769,6 +2861,7 @@ mod tests {
             recurrence: Recurrence::Weekly,
             recur_limit: None,
             due_offset_days: Some(7),
+            items: Vec::new(),
         };
         let task = template.to_task(today);
         assert_eq!(task.title, "Weekly review");
@@ -3726,5 +3819,43 @@ mod tests {
         assert_eq!(settings.focus_today_count, 1);
         assert_eq!(settings.focus_today_minutes, 25);
         assert_eq!(task.tracked_seconds, 80 * 60);
+    }
+
+    #[test]
+    fn project_template_relative_dates() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 15).unwrap();
+        let mut a = dep_task("Outline", "a", &[]);
+        a.due = Some(NaiveDate::from_ymd_opt(2026, 12, 16).unwrap()); // +1d
+        let mut b = dep_task("Slides", "b", &[]);
+        b.due = Some(NaiveDate::from_ymd_opt(2026, 12, 22).unwrap()); // +7d
+        let c = dep_task("Rehearse", "c", &[]); // no due date
+        let tpl = Template::from_tasks("Soutenance".to_string(), &[a, b, c], today);
+        assert_eq!(tpl.items.len(), 3);
+        assert_eq!(tpl.items[0].due_offset_days, Some(1));
+        assert_eq!(tpl.items[1].due_offset_days, Some(7));
+        assert_eq!(tpl.items[2].due_offset_days, None);
+        // Applied a week later, dates shift with it.
+        let later = NaiveDate::from_ymd_opt(2026, 12, 22).unwrap();
+        let created = tpl.to_tasks(later);
+        assert_eq!(created.len(), 3);
+        assert_eq!(created[0].due, Some(NaiveDate::from_ymd_opt(2026, 12, 23).unwrap()));
+        assert_eq!(created[1].due, Some(NaiveDate::from_ymd_opt(2026, 12, 29).unwrap()));
+        assert_eq!(created[2].due, None);
+        // Fresh ids, none done.
+        assert!(created.iter().all(|t| !t.done && !t.id.is_empty()));
+        assert_ne!(created[0].id, created[1].id);
+    }
+
+    #[test]
+    fn old_template_without_items_still_single() {
+        let tpl: Template = serde_json::from_str(
+            r#"{"name":"Weekly","title":"Review","due_offset_days":7}"#,
+        )
+        .unwrap();
+        assert!(tpl.items.is_empty());
+        let today = NaiveDate::from_ymd_opt(2026, 12, 15).unwrap();
+        let created = tpl.to_tasks(today);
+        assert_eq!(created.len(), 1);
+        assert_eq!(created[0].due, Some(NaiveDate::from_ymd_opt(2026, 12, 22).unwrap()));
     }
 }
