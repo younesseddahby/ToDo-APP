@@ -2357,7 +2357,8 @@ function buildChips(task) {
   if (task.recurrence && task.recurrence !== "None") {
     const rec = document.createElement("span");
     rec.className = "chip";
-    rec.textContent = "↻ " + task.recurrence;
+    rec.textContent = "↻ " + task.recurrence
+      + (task.recur_limit ? ` · ${task.recur_count || 1}/${task.recur_limit}` : "");
     chips.appendChild(rec);
   }
   return chips;
@@ -3457,6 +3458,8 @@ async function submitAdd(e) {
     recurFromCompletion: $("new-recur-from-completion").checked,
     recurSkipMissed: $("new-recur-skip-missed").checked,
     recurEnd: $("new-recur-end").value.trim(),
+    recurLimit: $("new-recur-limit").value.trim() === ""
+      ? null : Number($("new-recur-limit").value),
     // The select holds "" for "No estimate"; the backend takes null.
     estimateMinutes: estVal === "" ? null : Number(estVal),
     tags,
@@ -3472,6 +3475,7 @@ async function submitAdd(e) {
     $("new-recur-from-completion").checked = false;
     $("new-recur-skip-missed").checked = false;
     $("new-recur-end").value = "";
+    $("new-recur-limit").value = "";
     syncRecurOptions("new");
     $("new-estimate").value = "";
     $("new-tags").value = "";
@@ -3569,6 +3573,7 @@ function openEdit(index) {
   $("edit-recur-from-completion").checked = !!task.recur_from_completion;
   $("edit-recur-skip-missed").checked = !!task.recur_skip_missed;
   $("edit-recur-end").value = task.recur_end || "";
+  $("edit-recur-limit").value = task.recur_limit ?? "";
   syncRecurOptions("edit");
   setEstimateSelect($("edit-estimate"), task.estimate_minutes);
   $("edit-tags").value = (task.tags || []).join(", ");
@@ -3742,6 +3747,10 @@ function buildTaskFromEditForm() {
     recur_from_completion: $("edit-recur-from-completion").checked,
     recur_skip_missed: $("edit-recur-skip-missed").checked,
     recur_end: $("edit-recur-end").value.trim() || null,
+    recur_limit: $("edit-recur-limit").value.trim() === ""
+      ? null : Number($("edit-recur-limit").value),
+    // Which occurrence this is — editing never resets the count.
+    recur_count: old.recur_count || 1,
     subtasks: editSubtasks,
     // The estimate, or null when the select says "No estimate".
     estimate_minutes: editEst === "" ? null : Number(editEst),
@@ -3835,6 +3844,7 @@ function taskToTemplate(task) {
     estimate_minutes: task.estimate_minutes ?? null,
     subtasks: (task.subtasks || []).map((s) => s.title),
     recurrence: task.recurrence,
+    recur_limit: task.recur_limit ?? null,
     due_offset_days: offset == null ? null : Math.max(0, offset),
   };
 }
@@ -3854,6 +3864,8 @@ function templateToTask(tpl) {
     reminder: null,
     reminder_fired: false,
     recurrence: tpl.recurrence || "None",
+    recur_from_completion: false, recur_skip_missed: false, recur_end: null,
+    recur_limit: tpl.recur_limit ?? null, recur_count: 1,
     subtasks: (tpl.subtasks || []).map((title) => ({ title, done: false })),
     completed_at: null,
     estimate_minutes: tpl.estimate_minutes ?? null,
@@ -4415,6 +4427,7 @@ async function mockInvoke(cmd, args) {
         recur_from_completion: !!inp.recurFromCompletion,
         recur_skip_missed: !!inp.recurSkipMissed,
         recur_end: inp.recurEnd || null,
+        recur_limit: inp.recurLimit ?? null, recur_count: 1,
         completed_at: null, estimate_minutes: est,
         tracked_seconds: 0, tracking_since: null,
         // Same clean-up as the Rust backend.
@@ -4484,6 +4497,8 @@ async function mockInvoke(cmd, args) {
           if (task.recurrence === "Monthly") dt.setMonth(dt.getMonth() + 1);
           return dt.toISOString().slice(0, 10);
         };
+        // The occurrence limit: count reached the limit, no next.
+        if (task.recur_limit && (task.recur_count || 1) >= task.recur_limit) return null;
         let next = step(base);
         if (task.recur_skip_missed) {
           while (next <= today) next = step(next);
@@ -4511,6 +4526,7 @@ async function mockInvoke(cmd, args) {
           // filed away.
           next.completed_at = null;
           next.archived = false;
+          next.recur_count = (t.recur_count || 1) + 1;
           next.subtasks = next.subtasks.map((s) => ({ title: s.title, done: false }));
           next.due = due;
           m.tasks.push(next);
@@ -4552,13 +4568,15 @@ async function mockInvoke(cmd, args) {
             const exists = m.tasks.some((o) =>
               !o.done && !o.archived && o.title === t.title
               && o.recurrence === t.recurrence && o.due === due);
-            if (!exists && !(t.recur_end && due > t.recur_end)) {
+            const limitHit = t.recur_limit && (t.recur_count || 1) >= t.recur_limit;
+            if (!exists && !limitHit && !(t.recur_end && due > t.recur_end)) {
               const next = JSON.parse(JSON.stringify(t));
               next.done = false;
               next.doing = false;
               next.reminder_fired = false;
               next.completed_at = null;
               next.archived = false;
+              next.recur_count = (t.recur_count || 1) + 1;
               next.subtasks = next.subtasks.map((s) => ({ title: s.title, done: false }));
               next.due = due;
               m.tasks.push(next);
@@ -4712,6 +4730,7 @@ async function mockInvoke(cmd, args) {
         estimate_minutes: tpl.estimate_minutes ?? null,
         subtasks: (tpl.subtasks || []).map((t) => String(t)),
         recurrence: tpl.recurrence || "None",
+        recur_limit: tpl.recur_limit ?? null,
         due_offset_days: tpl.due_offset_days ?? null,
       };
       // Same name overwrites the template that is there; a new name

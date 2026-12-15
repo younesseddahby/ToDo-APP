@@ -50,7 +50,9 @@ form stays out of the way and the task list is always visible.
 - Reminders: set a date and time and the app pops a desktop
   notification when it comes due — but only while the app is open
 - Recurring tasks: Daily / Weekly / Monthly. Ticking one done keeps it
-  done and creates the next occurrence with the due date moved forward
+  done and creates the next occurrence with the due date moved forward.
+  A repeat can run from the day you finish it, stop after a date, or
+  run exactly N times in total ("Repeat how many times in total?")
 - Drag a task by the grip on the left of its card to reorder the list
   (that switches the sort to Manual)
 - Sub-tasks: break a task into steps, tick them off, see `2/3` on the card

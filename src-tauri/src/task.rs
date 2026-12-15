@@ -337,6 +337,11 @@ fn default_category() -> String {
     "Other".to_string()
 }
 
+// A task with no stored occurrence count is the first occurrence.
+fn default_recur_count() -> u32 {
+    1
+}
+
 // One task.
 //
 // The `#[serde(default)]` on the fields is what makes old files still
@@ -394,6 +399,17 @@ pub struct Task {
     // it repeats for ever.
     #[serde(default)]
     pub recur_end: Option<NaiveDate>,
+    // How many occurrences there are in total, counting this one:
+    // Some(5) means the task happens 5 times, then stops. None
+    // means no count limit (the repeat-until day may still stop
+    // it). Old files have no such field, so they repeat for ever.
+    #[serde(default)]
+    pub recur_limit: Option<u32>,
+    // Which occurrence this task is, counting from 1. The next
+    // occurrence carries count + 1; once the count reaches the
+    // limit, no next occurrence is made.
+    #[serde(default = "default_recur_count")]
+    pub recur_count: u32,
     #[serde(default)]
     pub subtasks: Vec<SubTask>,
     // The day the task was completed, as a local date. Set when the
@@ -453,6 +469,8 @@ impl Task {
             recur_from_completion: false,
             recur_skip_missed: false,
             recur_end: None,
+            recur_limit: None,
+            recur_count: 1,
             subtasks: Vec::new(),
             completed_at: None,
             estimate_minutes: None,
@@ -599,6 +617,14 @@ impl Task {
                 next_reminder = self.recurrence.advance_datetime(dt);
             }
         }
+        // The occurrence limit: this task is occurrence
+        // `recur_count` of `recur_limit` in total, so once the
+        // count reaches the limit there is no next occurrence.
+        if let Some(limit) = self.recur_limit {
+            if self.recur_count >= limit {
+                return None;
+            }
+        }
         // Past the repeat-until day, the task stops repeating.
         if let Some(end) = self.recur_end {
             if next_due > end {
@@ -625,6 +651,8 @@ impl Task {
             recur_from_completion: self.recur_from_completion,
             recur_skip_missed: self.recur_skip_missed,
             recur_end: self.recur_end,
+            recur_limit: self.recur_limit,
+            recur_count: self.recur_count + 1,
             subtasks: self
                 .subtasks
                 .iter()
@@ -760,6 +788,10 @@ pub struct Template {
     // template.
     pub subtasks: Vec<String>,
     pub recurrence: Recurrence,
+    // Total occurrences for a repeating template task, like the
+    // task's own limit. None means it repeats for ever.
+    #[serde(default)]
+    pub recur_limit: Option<u32>,
     // Days from today when a task is created from the template
     // (7 = due next week). None means "no due date".
     pub due_offset_days: Option<i64>,
@@ -783,6 +815,7 @@ impl Template {
             estimate_minutes: task.estimate_minutes,
             subtasks: task.subtasks.iter().map(|s| s.title.clone()).collect(),
             recurrence: task.recurrence,
+            recur_limit: task.recur_limit,
             due_offset_days,
         }
     }
@@ -818,6 +851,7 @@ impl Template {
             self.recurrence,
         );
         task.description = self.description.clone();
+        task.recur_limit = self.recur_limit.filter(|&n| n >= 1);
         task.tags = normalize_tags(&self.tags);
         // A template saved by hand with a bad estimate still makes a
         // task — it just gets no estimate, instead of failing.
@@ -1531,6 +1565,8 @@ pub fn tasks_from_csv(text: &str) -> (Vec<Task>, usize) {
             recur_from_completion: false,
             recur_skip_missed: false,
             recur_end: None,
+            recur_limit: None,
+            recur_count: 1,
             subtasks: Vec::new(),
             completed_at,
             estimate_minutes: parse_csv_estimate(&col(row, "estimate (minutes)"))
@@ -2476,6 +2512,7 @@ mod tests {
             estimate_minutes: Some(30),
             subtasks: vec!["Wins".to_string(), "Blockers".to_string()],
             recurrence: Recurrence::Weekly,
+            recur_limit: None,
             due_offset_days: Some(7),
         };
         let task = template.to_task(today);
@@ -3244,5 +3281,41 @@ mod tests {
         bulk_set_priority(&mut tasks, &[1], Priority::High);
         assert_eq!(tasks[1].priority, Priority::High);
         assert_eq!(tasks[0].priority, Priority::Medium);
+    }
+
+    #[test]
+    fn recur_limit_stops_after_n_occurrences() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 15).unwrap();
+        let mut task = Task::new(
+            "Gym".to_string(),
+            Some(today),
+            Priority::Medium,
+            "Personal".to_string(),
+            None,
+            Recurrence::Weekly,
+        );
+        task.recur_limit = Some(3);
+        // Occurrence 1 of 3 spawns occurrence 2...
+        let second = task.next_occurrence(today).unwrap();
+        assert_eq!(second.recur_count, 2);
+        assert_eq!(second.recur_limit, Some(3));
+        // ...which spawns occurrence 3...
+        let third = second.next_occurrence(today).unwrap();
+        assert_eq!(third.recur_count, 3);
+        // ...which is the last: no fourth.
+        assert!(third.next_occurrence(today).is_none());
+        // A limit of 1 means it happens once and never repeats.
+        task.recur_limit = Some(1);
+        assert!(task.next_occurrence(today).is_none());
+    }
+
+    #[test]
+    fn old_file_loads_without_recur_limit() {
+        let tasks: Vec<Task> = serde_json::from_str(
+            r#"[{"title":"Old","recurrence":"Daily"}]"#,
+        )
+        .unwrap();
+        assert_eq!(tasks[0].recur_limit, None);
+        assert_eq!(tasks[0].recur_count, 1);
     }
 }

@@ -108,6 +108,10 @@ struct NewTaskInput {
     // `add_task` like the due date.
     #[serde(default)]
     recur_end: String,
+    // Total occurrences, counting the first ("repeat 5 times").
+    // The page sends `recurLimit`; absent or null means for ever.
+    #[serde(default)]
+    recur_limit: Option<u32>,
     // How long the task takes, in minutes. The page sends
     // `estimateMinutes`; absent or null means "no estimate".
     // Validated in `add_task` (1..=1440 minutes).
@@ -155,6 +159,9 @@ fn add_task(state: State<'_, SharedState>, input: NewTaskInput) -> Result<Vec<Ta
         .map_err(|_| "Estimate must be between 1 and 1440 minutes.".to_string())?;
     let recur_end = parse_due_date(&input.recur_end)
         .map_err(|_| "Use YYYY-MM-DD for the repeat-until date.".to_string())?;
+    if input.recur_limit == Some(0) {
+        return Err("Repeat count must be at least 1.".to_string());
+    }
     let category = if input.category.trim().is_empty() {
         "Other".to_string()
     } else {
@@ -172,6 +179,7 @@ fn add_task(state: State<'_, SharedState>, input: NewTaskInput) -> Result<Vec<Ta
     new_task.recur_from_completion = input.recur_from_completion;
     new_task.recur_skip_missed = input.recur_skip_missed;
     new_task.recur_end = recur_end;
+    new_task.recur_limit = input.recur_limit;
     new_task.estimate_minutes = estimate;
     new_task.tags = normalize_tags(&input.tags);
     for source in &input.attach_sources {
@@ -209,6 +217,14 @@ fn update_task(
         .map_err(|_| "Estimate must be between 1 and 1440 minutes.".to_string())?;
     // Edited tags get the same clean-up as new ones.
     task.tags = normalize_tags(&task.tags);
+    // A repeat limit of 0 would mean "never happens" — refuse it,
+    // and keep the occurrence count sane.
+    if task.recur_limit == Some(0) {
+        return Err("Repeat count must be at least 1.".to_string());
+    }
+    if task.recur_count == 0 {
+        task.recur_count = 1;
+    }
     // The status rules live on Task (one place): a done task is
     // never doing and keeps (or gains) its completion date; a task
     // that is not done has no completion date. The same call also
