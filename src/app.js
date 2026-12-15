@@ -44,6 +44,7 @@ let settings = {
   confirm_delete: true,
   focus_today_date: null,
   focus_today_count: 0,
+  focus_today_minutes: 0,
   minimize_to_tray: true,
   notifications_enabled: true,
   quick_add_shortcut: "Ctrl+Shift+T",
@@ -765,20 +766,42 @@ function renderStats() {
 function focusTodayCount() {
   return settings.focus_today_date === todayStr() ? (settings.focus_today_count || 0) : 0;
 }
+function focusTodayMinutes() {
+  return settings.focus_today_date === todayStr() ? (settings.focus_today_minutes || 0) : 0;
+}
 function renderFocusCap() {
   const n = focusTodayCount();
-  $("focus-cap").textContent = `Focus today: ${n} session${n === 1 ? "" : "s"}`;
+  const mins = focusTodayMinutes();
+  $("focus-cap").textContent = `Focus today: ${n} session${n === 1 ? "" : "s"}`
+    + (mins ? ` · ${fmtMinutes(mins)}` : "");
 }
-async function recordFocusSession() {
-  const today = todayStr();
-  if (settings.focus_today_date === today) {
-    settings.focus_today_count = (settings.focus_today_count || 0) + 1;
-  } else {
-    settings.focus_today_date = today;
-    settings.focus_today_count = 1;
-  }
+// A work session ran to the end. Its minutes log into the focused
+// task's tracked time (via the backend, which also keeps today's
+// focus totals); without a task, only the daily totals move.
+async function recordFocusSession(minutes) {
+  const mins = Math.max(1, Math.round(minutes || 25));
+  const index = pomo && pomo.taskIndex !== null && tasks[pomo.taskIndex]
+    ? pomo.taskIndex : null;
+  try {
+    if (index !== null) {
+      const state = await invoke("log_focus", { index, minutes: mins });
+      tasks = state.tasks || tasks;
+      settings = { ...settings, ...(state.settings || {}) };
+      render();
+    } else {
+      const today = todayStr();
+      if (settings.focus_today_date === today) {
+        settings.focus_today_count = (settings.focus_today_count || 0) + 1;
+        settings.focus_today_minutes = (settings.focus_today_minutes || 0) + mins;
+      } else {
+        settings.focus_today_date = today;
+        settings.focus_today_count = 1;
+        settings.focus_today_minutes = mins;
+      }
+      await invoke("save_settings", { settings });
+    }
+  } catch (_) { /* stats only — never block the timer */ }
   renderFocusCap();
-  try { await invoke("save_settings", { settings }); } catch (_) { /* stats only — never block the timer */ }
 }
 
 // ---------- Statistics view ----------
@@ -896,6 +919,7 @@ function renderStatsView() {
       ${statKpi("Last 7 days", doneWeek, deltaNote)}
       ${statKpi("Current streak", streak, streak ? "day" + (streak === 1 ? "" : "s") + " in a row" : "finish one task to start")}
       ${statKpi("Best streak", best, best ? "personal best" : "no history yet")}
+      ${statKpi("Focus today", fmtMinutes(focusTodayMinutes()), focusTodayCount() ? `${focusTodayCount()} session${focusTodayCount() === 1 ? "" : "s"} finished` : "no session finished yet")}
     </div>
 
     <div class="stats-panels">
@@ -3541,7 +3565,7 @@ function pomoTick() {
   if (pomo.phase === "work") {
     // A work session ran to the end — that is one finished Focus
     // session for today, counted in the sidebar.
-    recordFocusSession();
+    recordFocusSession(Math.round(pomo.lengthMs / 60000));
     if (pomo.session >= POMO_ROUNDS) {
       pomo.phase = "done";
       pomo.running = false;
@@ -5029,6 +5053,7 @@ function mockStore() {
       minimize_to_tray: true, notifications_enabled: true,
       quick_add_shortcut: "Ctrl+Shift+T", auto_check_updates: true,
       tracked_today_date: null, tracked_today_seconds: 0, accent_color: "",
+      focus_today_date: null, focus_today_count: 0, focus_today_minutes: 0,
     },
     views: [],
     // Two sample backups, so the Settings list has something to show.
@@ -5358,6 +5383,25 @@ async function mockInvoke(cmd, args) {
     case "save_settings":
       m.settings = args.settings;
       return ok(null);
+    case "log_focus": {
+      const t = m.tasks[args.index];
+      if (!t) fail("That task is no longer there.");
+      const today = todayStr();
+      if (m.settings.focus_today_date === today) {
+        m.settings.focus_today_count = (m.settings.focus_today_count || 0) + 1;
+        m.settings.focus_today_minutes = (m.settings.focus_today_minutes || 0) + args.minutes;
+      } else {
+        m.settings.focus_today_date = today;
+        m.settings.focus_today_count = 1;
+        m.settings.focus_today_minutes = args.minutes;
+      }
+      t.tracked_seconds = (t.tracked_seconds || 0) + args.minutes * 60;
+      return ok({
+        tasks: m.tasks, settings: m.settings,
+        load_error: null,
+        latest_backup: m.backups && m.backups.length ? m.backups[0] : null,
+      });
+    }
     case "export_tasks":
       return ok("/home/youss/.local/share/todo-app/tasks-export.json");
     case "export_list":

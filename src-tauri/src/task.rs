@@ -170,6 +170,11 @@ pub struct Settings {
     pub focus_today_date: Option<String>,
     #[serde(default)]
     pub focus_today_count: u32,
+    // Focus minutes finished today (same date gate as the count).
+    // Completed sessions also log their minutes into the focused
+    // task's tracked time.
+    #[serde(default)]
+    pub focus_today_minutes: u32,
     // Tray + notifications (feature 1): when true, closing the
     // window hides the app to the tray instead of quitting it, so
     // reminders keep firing; when false, closing quits the app.
@@ -204,6 +209,21 @@ fn default_true() -> bool {
     true
 }
 
+// A finished Focus session: count it, add its minutes to today's
+// focus total, and log the minutes into the task's tracked time.
+// The date gate resets both counters on a new day.
+pub fn apply_focus_session(settings: &mut Settings, task: &mut Task, today: &str, minutes: u32) {
+    if settings.focus_today_date.as_deref() == Some(today) {
+        settings.focus_today_count += 1;
+        settings.focus_today_minutes += minutes;
+    } else {
+        settings.focus_today_date = Some(today.to_string());
+        settings.focus_today_count = 1;
+        settings.focus_today_minutes = minutes;
+    }
+    task.tracked_seconds += u64::from(minutes) * 60;
+}
+
 fn default_quick_add_shortcut() -> String {
     "Ctrl+Shift+T".to_string()
 }
@@ -218,6 +238,7 @@ impl Default for Settings {
             confirm_delete: true,
             focus_today_date: None,
             focus_today_count: 0,
+            focus_today_minutes: 0,
             minimize_to_tray: true,
             notifications_enabled: true,
             quick_add_shortcut: default_quick_add_shortcut(),
@@ -3686,5 +3707,24 @@ mod tests {
             &["a".into(), "a".into(), "b".into(), "ghost".into(), " ".into()],
         );
         assert_eq!(cleaned, vec!["a".to_string()]);
+    }
+
+    #[test]
+    fn focus_session_logs_minutes_to_task_and_day() {
+        let mut settings = Settings::default();
+        let mut task = dep_task("Deep work", "x", &[]);
+        apply_focus_session(&mut settings, &mut task, "2026-12-15", 25);
+        assert_eq!(settings.focus_today_count, 1);
+        assert_eq!(settings.focus_today_minutes, 25);
+        assert_eq!(task.tracked_seconds, 25 * 60);
+        apply_focus_session(&mut settings, &mut task, "2026-12-15", 30);
+        assert_eq!(settings.focus_today_count, 2);
+        assert_eq!(settings.focus_today_minutes, 55);
+        assert_eq!(task.tracked_seconds, 55 * 60);
+        // A new day resets the daily counters, not the task total.
+        apply_focus_session(&mut settings, &mut task, "2026-12-16", 25);
+        assert_eq!(settings.focus_today_count, 1);
+        assert_eq!(settings.focus_today_minutes, 25);
+        assert_eq!(task.tracked_seconds, 80 * 60);
     }
 }

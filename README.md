@@ -122,7 +122,9 @@ guessed.
 Open a task in Focus and the whole window becomes that one task, with
 a 25-minute timer ring. Work 25 minutes, break 5, four sessions per
 round — Pause, Resume, +5 min, Skip break. Leaving Focus pauses the
-timer; picking a different task starts a fresh one.
+timer; picking a different task starts a fresh one. A finished work
+session logs its minutes into that task's tracked time, and the
+day's focus total shows in the sidebar and Statistics.
 
 ## Streaks and stats
 

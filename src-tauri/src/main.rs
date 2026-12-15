@@ -162,6 +162,35 @@ fn get_state(state: State<'_, SharedState>) -> StateDto {
     }
 }
 
+// A Pomodoro work session finished on a task: log its minutes
+// into the task's tracked time and today's focus totals.
+#[tauri::command]
+fn log_focus(
+    state: State<'_, SharedState>,
+    index: usize,
+    minutes: u32,
+) -> Result<StateDto, String> {
+    let mut state = state.lock().unwrap();
+    if index >= state.tasks.len() {
+        return Err("That task is no longer there.".to_string());
+    }
+    if minutes == 0 || minutes > 600 {
+        return Err("Focus minutes out of range.".to_string());
+    }
+    let today = task::today().format("%Y-%m-%d").to_string();
+    // Split the borrow: settings and the task are separate fields.
+    let AppState { tasks, settings, .. } = &mut *state;
+    task::apply_focus_session(settings, &mut tasks[index], &today, minutes);
+    state.save_tasks();
+    state.save_settings();
+    Ok(StateDto {
+        tasks: state.tasks.clone(),
+        settings: state.settings.clone(),
+        load_error: state.load_error.clone(),
+        latest_backup: task::list_backups().into_iter().next(),
+    })
+}
+
 #[tauri::command]
 fn get_data_paths() -> DataPaths {
     DataPaths {
@@ -1142,6 +1171,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             get_state,
+            log_focus,
             get_data_paths,
             add_task,
             update_task,
