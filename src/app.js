@@ -834,6 +834,28 @@ function statsDays(n, counts) {
   }
   return out;
 }
+// The weekday with the highest average completions over the given
+// days (oldest first, { date, count }). Null when nothing was
+// finished at all. There is no "best hour": completions store
+// the day only, never the time.
+function bestWeekday(days) {
+  const names = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+  const totals = new Array(7).fill(0);
+  const seen = new Array(7).fill(0);
+  for (const d of days) {
+    const wd = new Date(d.date + "T12:00:00").getDay();
+    totals[wd] += d.count;
+    seen[wd]++;
+  }
+  let best = null;
+  for (let wd = 0; wd < 7; wd++) {
+    if (!seen[wd] || totals[wd] === 0) continue;
+    const avg = totals[wd] / seen[wd];
+    if (!best || avg > best.avg) best = { name: names[wd], avg, total: totals[wd] };
+  }
+  return best;
+}
+
 function statKpi(label, value, note) {
   return `<div class="stat-kpi">
     <div class="stat-label">${esc(label)}</div>
@@ -851,9 +873,7 @@ function renderStatsView() {
   // the 7 before them are the previous week.
   const doneWeek = sum(days30.slice(23));
   const donePrev = sum(days30.slice(16, 23));
-  const done30 = sum(days30);
   const doneToday = counts[today] || 0;
-  const activeDays = days30.filter((d) => d.count > 0).length;
   const streak = computeStreak(counts);
   const best = computeBestStreak(counts);
   const totalDone = tasks.filter((t) => t.done).length;
@@ -869,22 +889,27 @@ function renderStatsView() {
     ? "Same as the previous 7 days"
     : `${delta > 0 ? "+" : ""}${delta} vs the previous 7 days`;
 
-  // Heatmap: 30 days, Monday-first, one column per week.
-  const start = days30[0].date;
+  // Heatmap: the last 26 weeks (182 days), Monday-first, one
+  // column per week, GitHub-style.
+  const heatDays = statsDays(182, counts);
+  const done182 = sum(heatDays);
+  const active182 = heatDays.filter((d) => d.count > 0).length;
+  const bestDay = bestWeekday(heatDays);
+  const start = heatDays[0].date;
   const startWeekday = new Date(start + "T12:00:00").getDay(); // 0 = Sunday
   const lead = (startWeekday + 6) % 7; // empty cells before the first day
   let heatCells = "";
   for (let i = 0; i < lead; i++) {
     heatCells += '<div class="heat-cell heat-empty" aria-hidden="true"></div>';
   }
-  for (const d of days30) {
+  for (const d of heatDays) {
     const level = d.count === 0 ? 0 : d.count === 1 ? 1 : d.count <= 3 ? 2 : d.count <= 5 ? 3 : 4;
     const label = d.count === 0
       ? `Nothing done on ${fmtDay(d.date)}`
       : `${d.count} task${d.count === 1 ? "" : "s"} done on ${fmtDay(d.date)}`;
     heatCells += `<div class="heat-cell l${level}${d.date === today ? " today" : ""}" title="${esc(label)}" aria-label="${esc(label)}"></div>`;
   }
-  const heatLabel = `${done30} tasks finished on ${activeDays} active days in the last 30 days`;
+  const heatLabel = `${done182} tasks finished on ${active182} active days in the last 26 weeks`;
 
   // One row per list: how much of it is done.
   const byList = {};
@@ -928,15 +953,16 @@ function renderStatsView() {
           <h2>Activity</h2>
           <span class="stats-range">${esc(fmtDay(start))} – ${esc(fmtDay(today))}</span>
         </div>
-        <p class="stats-sub">${done30 === 0
-          ? "No completions in the last 30 days yet."
-          : `${done30} task${done30 === 1 ? "" : "s"} finished on ${activeDays} active day${activeDays === 1 ? "" : "s"}.`}</p>
+        <p class="stats-sub">${done182 === 0
+          ? "No completions in the last 26 weeks yet."
+          : `${done182} task${done182 === 1 ? "" : "s"} finished on ${active182} active day${active182 === 1 ? "" : "s"} in the last 26 weeks.`}</p>
         <div class="heatmap-wrap">
           <div class="heatmap-days" aria-hidden="true">
             <span>Mon</span><span></span><span>Wed</span><span></span><span>Fri</span><span></span><span></span>
           </div>
-          <div class="heatmap" role="img" aria-label="${esc(heatLabel)}">${heatCells}</div>
+          <div class="heatmap heatmap-long" role="img" aria-label="${esc(heatLabel)}">${heatCells}</div>
         </div>
+        ${bestDay ? `<p class="stats-sub">Best day: <b>${esc(bestDay.name)}</b> · avg ${bestDay.avg.toFixed(1)} done. Completion times aren't stored, so there's no best hour.</p>` : ""}
         <div class="heatmap-legend" aria-hidden="true">
           <span>Less</span>
           <span class="heat-cell l0"></span><span class="heat-cell l1"></span><span class="heat-cell l2"></span><span class="heat-cell l3"></span><span class="heat-cell l4"></span>

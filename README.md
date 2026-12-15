@@ -137,10 +137,10 @@ history — deleting one removes its completion from the stats.
 
 The Statistics view turns the same completion dates into a wider
 picture: done today, the last 7 days, current and best streak, a
-30-day activity heatmap, a completion ring, a week-over-week
-comparison, and a done-per-list breakdown. Counts include archived
-tasks; deleting a task removes its completion from the history, so
-the numbers always match the tasks the app still has.
+26-week activity heatmap with your best weekday, a completion ring,
+a week-over-week comparison, and a done-per-list breakdown. Counts
+include archived tasks; deleting a task removes its completion from
+the history, so the numbers always match the tasks the app still has.
 
 ## Time estimates
 

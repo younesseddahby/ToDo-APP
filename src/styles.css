@@ -1020,3 +1020,7 @@ select.bulk-input option { color: var(--ink); }
   .planner-layout { flex-direction: column; }
   .planner-side { width: 100%; }
 }
+
+/* 26-week heatmap: smaller cells so half a year fits the card. */
+.heatmap-long { grid-template-rows: repeat(7, 11px); grid-auto-columns: 11px; gap: 3px; }
+.heatmap-long .heat-cell { width: 11px; height: 11px; }
