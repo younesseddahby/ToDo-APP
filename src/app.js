@@ -1953,7 +1953,7 @@ function renderCalendar() {
   panel.appendChild(err);
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
-    const parsed = parseQuickAdd(input.value);
+    const parsed = parseQuickAdd(input.value, knownCategories());
     if (!parsed.title) { showError(err, "Type a task name first."); return; }
     try {
       tasks = await invoke("add_task", {
@@ -1961,7 +1961,7 @@ function renderCalendar() {
           title: parsed.title,
           due: calSelected,
           priority: parsed.priority || settings.default_priority,
-          category: settings.default_category,
+          category: parsed.category || settings.default_category,
           description: "",
           reminder: parsed.reminder,
           recurrence: "None",
@@ -2758,9 +2758,19 @@ function renderPendingAttachments() {
 // --- quick-add parser (pure; also used by the node test harness) ---
 // Pulls date/time words out of typed text: "Call mom tomorrow 9am"
 // becomes { title: "Call mom", due: "2026-12-02",
-// reminder: "2026-12-02 09:00", priority: null, tags: [] }.
+// reminder: "2026-12-02 09:00", priority: null, tags: [],
+// category: null }.
 // "#word" tokens become tags: "Buy milk #groceries tomorrow" gives
 // tags ["groceries"] and the token is stripped from the title.
+// "@word" becomes the category (list): "Gym @personal" files the
+// task under Personal. When the word matches a known list (the
+// caller passes them in), that list's exact spelling is used;
+// otherwise the word is capitalised as typed. The '@' must start
+// the word, so "bob@example.com" is never a category.
+// English and French both work: tomorrow/demain, après-demain,
+// in 3 days/dans 3 jours, in 2 weeks/dans 2 semaines, next week/
+// semaine prochaine, friday/vendredi prochain, 9am/9h/14h30,
+// morning/matin, evening/soir, ce soir, aujourd'hui.
 // Pure: no DOM, no Tauri. "Today" is the local date at call time.
 // Rules: matching is case-insensitive and word-boundary aware, so
 // "tomorrow" inside "tomorrowland" never matches and "may" only
@@ -2769,9 +2779,9 @@ function renderPendingAttachments() {
 // reminder to that time on the parsed date; if stripping leaves the
 // title empty, the whole text is the title and the date is ignored
 // (never drop a task, never error).
-function parseQuickAdd(text) {
+function parseQuickAdd(text, knownCategories) {
   const original = (text || "").trim();
-  if (!original) return { title: "", due: "", reminder: "", priority: null, tags: [] };
+  if (!original) return { title: "", due: "", reminder: "", priority: null, tags: [], category: null };
   const lower = original.toLowerCase();
 
   // --- local date helpers ---
@@ -2826,7 +2836,11 @@ function parseQuickAdd(text) {
   const weekdayAlt = Object.keys(WEEKDAYS)
     .sort((a, b) => b.length - a.length)
     .join("|");
-  const TIME_OF_DAY = { morning: [9, 0], afternoon: [14, 0], evening: [18, 0], night: [21, 0] };
+  const TIME_OF_DAY = {
+    morning: [9, 0], afternoon: [14, 0], evening: [18, 0], night: [21, 0],
+    matin: [9, 0], midi: [12, 0], "après-midi": [14, 0], "apres-midi": [14, 0],
+    soir: [18, 0], nuit: [21, 0],
+  };
 
   // --- collect date candidates (first in the text wins) ---
   const dateCands = [];
@@ -2860,17 +2874,34 @@ function parseQuickAdd(text) {
     [/\bnext\s+week\b/g, () => addDays(today, 7)],
     [/\bnext\s+month\b/g, () => nextMonthDate(today)],
     [/\bin\s+(\d{1,2})\s+days?\b/g, (mm) => addDays(today, +mm[1])],
+    [/\bin\s+(\d{1,2})\s+weeks?\b/g, (mm) => addDays(today, +mm[1] * 7)],
+    [/\bin\s+a\s+week\b/g, () => addDays(today, 7)],
     [/\btomorrow\b/g, () => addDays(today, 1)],
+    // "après-demain" starts before the "demain" inside it, so it
+    // wins the first-in-text race and means +2, not +1.
+    [/\bapr[eè]s-demain\b/g, () => addDays(today, 2)],
     [/\bdemain\b/g, () => addDays(today, 1)],
+    [/\bdans\s+(\d{1,2})\s+jours?\b/g, (mm) => addDays(today, +mm[1])],
+    [/\bdans\s+(\d{1,2})\s+semaines?\b/g, (mm) => addDays(today, +mm[1] * 7)],
+    [/\bdans\s+une\s+semaine\b/g, () => addDays(today, 7)],
+    [/\bsemaine\s+prochaine\b/g, () => addDays(today, 7)],
+    [/\bmois\s+prochain\b/g, () => nextMonthDate(today)],
     [/\btoday\b/g, () => today],
     [/\btonight\b/g, () => today],
-    [/\baujourd['\u2019]hui\b/g, () => today],
+    [/\baujourd['\u2019]?hui\b/g, () => today],
   ];
   for (const [re, fn] of relRes) {
     while ((m = re.exec(lower))) pushDate(fn(m), m.index, m.index + m[0].length);
   }
-  const weekdayRe = new RegExp(`\\b(${weekdayAlt})\\b`, "g");
+  // A weekday, optionally with French "prochain" after it
+  // ("vendredi prochain") or before it ("prochain vendredi") — the
+  // whole phrase is stripped from the title either way.
+  const weekdayRe = new RegExp(`\\b(${weekdayAlt})(\\s+prochain)?\\b`, "g");
   while ((m = weekdayRe.exec(lower))) {
+    pushDate(nextWeekdayDate(today, WEEKDAYS[m[1]]), m.index, m.index + m[0].length);
+  }
+  const prochainWeekdayRe = new RegExp(`\\bprochain\\s+(${weekdayAlt})\\b`, "g");
+  while ((m = prochainWeekdayRe.exec(lower))) {
     pushDate(nextWeekdayDate(today, WEEKDAYS[m[1]]), m.index, m.index + m[0].length);
   }
   dateCands.sort((a, b) => a.start - b.start);
@@ -2897,7 +2928,12 @@ function parseQuickAdd(text) {
     const h = +m[1];
     if (h >= 1 && h <= 12) pushTime(to12(h, m[2]), 0, m.index, m.index + m[0].length);
   }
-  const todRe = /\b(morning|afternoon|evening|night)\b/g;
+  // Time of day, English and French, with an optional "this" /
+  // "ce" / "cet" in front ("this evening", "ce soir") — the prefix
+  // is part of the match so it leaves the title too. The lookahead
+  // keeps "matin" from matching inside "matinée" (é is not a word
+  // character for \b, so a plain boundary would let it through).
+  const todRe = /\b(?:(?:this|ce|cet)\s+)?(morning|afternoon|evening|night|matin|midi|après-midi|apres-midi|soir|nuit)(?!\p{L})/gu;
   while ((m = todRe.exec(lower))) {
     const [h, mm] = TIME_OF_DAY[m[1]];
     pushTime(h, mm, m.index, m.index + m[0].length);
@@ -2929,6 +2965,25 @@ function parseQuickAdd(text) {
     });
   }
 
+  // --- @category ("@personal") ---
+  // Like tags, the '@' must start the word, so an email address is
+  // never a category. The first token wins. A known list keeps its
+  // exact spelling ("@personal" -> "Personal"); a new word is
+  // capitalised as typed ("@gym" -> "Gym").
+  const catRe = /(^|\s)@([\p{L}\p{N}_-]+)/u;
+  let chosenCat = null;
+  if ((m = catRe.exec(lower))) {
+    const word = original.slice(m.index + m[1].length + 1, m.index + m[0].length);
+    const known = (knownCategories || []).find(
+      (c) => c && c.toLowerCase() === word.toLowerCase()
+    );
+    chosenCat = {
+      value: known || word.charAt(0).toUpperCase() + word.slice(1),
+      start: m.index + m[1].length,
+      end: m.index + m[0].length,
+    };
+  }
+
   // --- build the result ---
   let dueDate = chosenDate ? chosenDate.date : null;
   if (!dueDate && chosenTime) dueDate = today; // a time with no date means today
@@ -2938,6 +2993,7 @@ function parseQuickAdd(text) {
     : "";
   const priority = chosenPrio ? chosenPrio.value : null;
   const tags = normalizeTags(tagCands.map((c) => c.tag));
+  const category = chosenCat ? chosenCat.value : null;
 
   // --- strip the matched words from the title ---
   const spans = [];
@@ -2950,8 +3006,17 @@ function parseQuickAdd(text) {
     if (w) start = before.length - w[1].length;
     spans.push([start, chosenDate.end]);
   }
-  if (chosenTime) spans.push([chosenTime.start, chosenTime.end]);
+  if (chosenTime) {
+    // Also strip an "at" / "à" directly before the time
+    // ("at 9am", "à 14h30").
+    let start = chosenTime.start;
+    const before = lower.slice(0, start).replace(/\s+$/, "");
+    const w = before.match(/(?:^|\s)(at|à)$/);
+    if (w) start = before.length - w[1].length;
+    spans.push([start, chosenTime.end]);
+  }
   if (chosenPrio) spans.push([chosenPrio.start, chosenPrio.end]);
+  if (chosenCat) spans.push([chosenCat.start, chosenCat.end]);
   for (const c of tagCands) spans.push([c.start, c.end]);
   spans.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
   const kept = [];
@@ -2968,10 +3033,19 @@ function parseQuickAdd(text) {
     .replace(/,\s*,/g, ",")
     .replace(/^[\s,.]+/, "")
     .replace(/[\s,.]+$/, "");
-  if (!title) return { title: original, due: "", reminder: "", priority: null, tags: [] };
-  return { title, due, reminder, priority, tags };
+  if (!title) return { title: original, due: "", reminder: "", priority: null, tags: [], category: null };
+  return { title, due, reminder, priority, tags, category };
 }
 // --- end quick-add parser ---
+
+// The lists a quick-add "@word" can match: the built-ins, the
+// default list, and every list already on a task.
+function knownCategories() {
+  return [...new Set([
+    "Work", "Personal", "Other", settings.default_category,
+    ...tasks.map((t) => t.category),
+  ])].filter(Boolean);
+}
 
 // A short label for a due date in the quick-add preview.
 function quickDueLabel(due) {
@@ -2987,11 +3061,12 @@ function quickDueLabel(due) {
 function updateQuickPreview() {
   const el = $("quick-preview");
   if (!el) return;
-  const parsed = parseQuickAdd($("new-title").value);
+  const parsed = parseQuickAdd($("new-title").value, knownCategories());
   const parts = [];
   if (parsed.due) parts.push("Due " + quickDueLabel(parsed.due));
   if (parsed.reminder) parts.push("Reminder " + parsed.reminder.slice(11));
   if (parsed.priority) parts.push(parsed.priority + " priority");
+  if (parsed.category) parts.push("List: " + parsed.category);
   if (parsed.tags && parsed.tags.length) parts.push(parsed.tags.map((t) => "#" + t).join(" "));
   if (!parts.length) { el.hidden = true; el.textContent = ""; return; }
   el.hidden = false;
@@ -3001,10 +3076,12 @@ function updateQuickPreview() {
 async function submitAdd(e) {
   e.preventDefault();
   const rawTitle = $("new-title").value;
-  const parsed = parseQuickAdd(rawTitle);
-  const category = $("new-category").value === "__custom"
+  const parsed = parseQuickAdd(rawTitle, knownCategories());
+  // An "@list" typed in the add bar is a deliberate choice, so it
+  // wins over the Category select (the preview shows it).
+  const category = parsed.category || ($("new-category").value === "__custom"
     ? $("new-custom-category").value
-    : $("new-category").value;
+    : $("new-category").value);
   const estVal = $("new-estimate").value;
   // Hand-set values win over parsed words: the Due/Reminder fields
   // hold the user's deliberate choice (set in Details or with a

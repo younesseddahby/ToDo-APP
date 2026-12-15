@@ -66,13 +66,17 @@ understood before you press Enter.
 
 - `Call Sara tomorrow 9am` → due tomorrow, reminder 09:00
 - `Pay rent in 3 days` → due in 3 days
+- `Dentist in 2 weeks` → due in 14 days
 - `Review notes friday` → due this Friday (or next, if today is Friday)
 - `Buy milk #groceries urgent` → tagged #groceries, High priority
+- `Gym @personal tomorrow` → filed under Personal, due tomorrow
 - `Submit report 5 dec` → due 5 December
 
 Dates, times, weekdays, and tags work in English and French
-(`demain`, `vendredi`, `5 déc`). What you set by hand in the Details
-form always wins over what the parser guessed.
+(`demain`, `après-demain`, `dans 3 jours`, `vendredi prochain`,
+`semaine prochaine`, `demain soir`, `ce soir`, `5 déc`). What you
+set by hand in the Details form always wins over what the parser
+guessed.
 
 ## Focus mode and Pomodoro
 
