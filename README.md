@@ -53,6 +53,9 @@ form stays out of the way and the task list is always visible.
   done and creates the next occurrence with the due date moved forward.
   A repeat can run from the day you finish it, stop after a date, or
   run exactly N times in total ("Repeat how many times in total?")
+- Habits: daily-repeating tasks get a Habits view with streaks and the
+  last 14 days. A habit can aim for a weekly goal instead ("3× per
+  week") with this week's progress and a weekly streak
 - Drag a task by the grip on the left of its card to reorder the list
   (that switches the sort to Manual)
 - Sub-tasks: break a task into steps, tick them off, see `2/3` on the card

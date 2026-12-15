@@ -903,3 +903,11 @@ select.bulk-input option { color: var(--ink); }
 }
 .md hr { border: 0; border-top: 1px solid var(--border); margin: 8px 0; }
 .md a { color: var(--accent-ink); }
+
+/* ---------- Habit weekly goal ---------- */
+.habit-goal {
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+  margin-top: 10px; font-size: 13px; color: var(--muted);
+}
+.habit-goal-select { width: auto; display: inline-block; padding: 4px 8px; }
+.habit-goal-progress { color: var(--accent-ink); font-weight: 600; }

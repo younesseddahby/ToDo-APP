@@ -410,6 +410,12 @@ pub struct Task {
     // limit, no next occurrence is made.
     #[serde(default = "default_recur_count")]
     pub recur_count: u32,
+    // For a daily habit: how many days a week it should happen
+    // (1 to 7, e.g. Some(3) = "3 times a week"). None means no
+    // weekly goal — the daily streak is the measure. Carried to
+    // each next occurrence so the goal survives ticking it off.
+    #[serde(default)]
+    pub habit_weekly_target: Option<u32>,
     #[serde(default)]
     pub subtasks: Vec<SubTask>,
     // The day the task was completed, as a local date. Set when the
@@ -471,6 +477,7 @@ impl Task {
             recur_end: None,
             recur_limit: None,
             recur_count: 1,
+            habit_weekly_target: None,
             subtasks: Vec::new(),
             completed_at: None,
             estimate_minutes: None,
@@ -653,6 +660,7 @@ impl Task {
             recur_end: self.recur_end,
             recur_limit: self.recur_limit,
             recur_count: self.recur_count + 1,
+            habit_weekly_target: self.habit_weekly_target,
             subtasks: self
                 .subtasks
                 .iter()
@@ -1567,6 +1575,7 @@ pub fn tasks_from_csv(text: &str) -> (Vec<Task>, usize) {
             recur_end: None,
             recur_limit: None,
             recur_count: 1,
+            habit_weekly_target: None,
             subtasks: Vec::new(),
             completed_at,
             estimate_minutes: parse_csv_estimate(&col(row, "estimate (minutes)"))

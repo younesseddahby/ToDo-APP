@@ -996,6 +996,66 @@ function habitCounts(title) {
   return counts;
 }
 
+// The weekly goal ("3 times a week") lives on the habit's tasks:
+// read it from the open occurrence first, then any occurrence, so
+// it survives ticking the habit off. Null = no weekly goal.
+function habitTarget(title) {
+  // The open occurrence is the source of truth when one exists —
+  // including "no goal", so clearing the goal sticks instead of
+  // resurrecting an old done copy's value.
+  const open = tasks.find((t) =>
+    t.title === title && !t.done && !t.archived && t.recurrence === "Daily");
+  if (open) return open.habit_weekly_target || null;
+  const any = tasks.find((t) => t.title === title && t.habit_weekly_target);
+  return any ? any.habit_weekly_target : null;
+}
+
+// Distinct days done in the Monday-first week starting at mondayNum.
+function habitWeekDays(counts, mondayNum) {
+  let days = 0;
+  for (let i = 0; i < 7; i++) {
+    if ((counts[dayStrFromNum(mondayNum + i)] || 0) > 0) days++;
+  }
+  return days;
+}
+
+// Consecutive weeks meeting the target. The current week counts
+// once it is met; while it is still short it does not break the
+// streak — the streak then ends at last week.
+function habitWeeklyStreak(counts, target) {
+  if (!target) return 0;
+  const thisMonday = weekMondayNum(dayNumber(todayStr()));
+  let streak = 0;
+  let monday = thisMonday;
+  if (habitWeekDays(counts, monday) >= target) {
+    streak++;
+  }
+  monday -= 7;
+  while (habitWeekDays(counts, monday) >= target) {
+    streak++;
+    monday -= 7;
+    if (streak > 520) break; // ten years of weeks is plenty
+  }
+  return streak;
+}
+
+async function setHabitTarget(title, target) {
+  // Write the goal onto the open occurrence (the one that will
+  // spawn the next), or the most recent occurrence if none is open.
+  let index = tasks.findIndex((t) =>
+    t.title === title && !t.done && !t.archived && t.recurrence === "Daily");
+  if (index === -1) {
+    index = tasks.map((t, i) => [t, i])
+      .filter(([t]) => t.title === title)
+      .map(([, i]) => i)
+      .pop() ?? -1;
+  }
+  if (index === -1) return;
+  const task = { ...tasks[index], habit_weekly_target: target };
+  try { tasks = await invoke("update_task", { index, task }); render(); }
+  catch (e) { alert(String(e)); }
+}
+
 function renderHabitsView() {
   const box = $("habit-list");
   box.innerHTML = "";
@@ -1051,6 +1111,43 @@ function renderHabitsView() {
       grid.appendChild(cell);
     }
     card.appendChild(grid);
+
+    // Weekly goal: "3 times a week" instead of every day, with
+    // this week's progress and the weekly streak.
+    const target = habitTarget(title);
+    const goalRow = document.createElement("div");
+    goalRow.className = "habit-goal";
+    const goalLabel = document.createElement("label");
+    goalLabel.textContent = "Weekly goal ";
+    const goalSelect = document.createElement("select");
+    goalSelect.className = "field-input habit-goal-select";
+    goalSelect.setAttribute("aria-label", `Weekly goal for ${title}`);
+    const goalOptions = [["", "Every day (daily streak)"]];
+    for (let n = 1; n <= 7; n++) goalOptions.push([String(n), `${n}× per week`]);
+    for (const [value, label] of goalOptions) {
+      const opt = document.createElement("option");
+      opt.value = value;
+      opt.textContent = label;
+      goalSelect.appendChild(opt);
+    }
+    goalSelect.value = target ? String(target) : "";
+    goalSelect.addEventListener("change", () => {
+      setHabitTarget(title, goalSelect.value === "" ? null : Number(goalSelect.value));
+    });
+    goalLabel.appendChild(goalSelect);
+    goalRow.appendChild(goalLabel);
+    if (target) {
+      const monday = weekMondayNum(dayNumber(today));
+      const doneDays = habitWeekDays(counts, monday);
+      const weekly = habitWeeklyStreak(counts, target);
+      const prog = document.createElement("span");
+      prog.className = "habit-goal-progress";
+      prog.textContent = `${Math.min(doneDays, target)}/${target} this week`
+        + (doneDays >= target ? " ✓" : "")
+        + (weekly > 0 ? ` · ${weekly}-week streak` : "");
+      goalRow.appendChild(prog);
+    }
+    card.appendChild(goalRow);
 
     const foot = document.createElement("div");
     foot.className = "habit-foot";
@@ -3751,6 +3848,7 @@ function buildTaskFromEditForm() {
       ? null : Number($("edit-recur-limit").value),
     // Which occurrence this is — editing never resets the count.
     recur_count: old.recur_count || 1,
+    habit_weekly_target: old.habit_weekly_target ?? null,
     subtasks: editSubtasks,
     // The estimate, or null when the select says "No estimate".
     estimate_minutes: editEst === "" ? null : Number(editEst),
@@ -3866,6 +3964,7 @@ function templateToTask(tpl) {
     recurrence: tpl.recurrence || "None",
     recur_from_completion: false, recur_skip_missed: false, recur_end: null,
     recur_limit: tpl.recur_limit ?? null, recur_count: 1,
+    habit_weekly_target: null,
     subtasks: (tpl.subtasks || []).map((title) => ({ title, done: false })),
     completed_at: null,
     estimate_minutes: tpl.estimate_minutes ?? null,
@@ -4428,6 +4527,7 @@ async function mockInvoke(cmd, args) {
         recur_skip_missed: !!inp.recurSkipMissed,
         recur_end: inp.recurEnd || null,
         recur_limit: inp.recurLimit ?? null, recur_count: 1,
+        habit_weekly_target: null,
         completed_at: null, estimate_minutes: est,
         tracked_seconds: 0, tracking_since: null,
         // Same clean-up as the Rust backend.
