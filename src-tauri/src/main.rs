@@ -191,6 +191,50 @@ fn log_focus(
     })
 }
 
+// First name for the greeting, from the system account — never
+// hardcoded, so every user sees their own name. Generic accounts
+// (live session, root, ...) return empty and the page greets
+// without a name.
+#[tauri::command]
+fn get_user_name() -> String {
+    // Prefer the account's full name (GECOS field) on Unix.
+    #[cfg(unix)]
+    {
+        if let Ok(user) = std::env::var("USER") {
+            if let Ok(passwd) = std::fs::read_to_string("/etc/passwd") {
+                for line in passwd.lines() {
+                    let fields: Vec<&str> = line.split(':').collect();
+                    if fields.len() >= 5 && fields[0] == user {
+                        let full = fields[4].split(',').next().unwrap_or("").trim();
+                        if let Some(first) = full.split_whitespace().next() {
+                            if !first.is_empty() {
+                                return first.to_string();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let user = std::env::var("USER")
+        .or_else(|_| std::env::var("USERNAME"))
+        .unwrap_or_default();
+    let user = user.trim();
+    if user.is_empty()
+        || matches!(
+            user.to_ascii_lowercase().as_str(),
+            "live" | "user" | "debian" | "root" | "ubuntu" | "administrator"
+        )
+    {
+        return String::new();
+    }
+    let mut chars = user.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+        None => String::new(),
+    }
+}
+
 #[tauri::command]
 fn get_data_paths() -> DataPaths {
     DataPaths {
@@ -1184,6 +1228,7 @@ fn main() {
             get_state,
             log_focus,
             get_data_paths,
+            get_user_name,
             add_task,
             update_task,
             delete_task,

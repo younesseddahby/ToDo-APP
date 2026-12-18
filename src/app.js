@@ -36,6 +36,7 @@ function invoke(cmd, args) {
 
 // ---------- State ----------
 let tasks = [];
+let userName = ""; // system account name, filled at startup
 let settings = {
   theme: "System",
   default_priority: "Medium",
@@ -2094,7 +2095,7 @@ function renderHeader() {
   const prog = $("head-progress");
   head.classList.remove("overdue-title");
   if (view === "today") {
-    head.textContent = `${greeting()}, Youness.`;
+    head.textContent = userName ? `${greeting()}, ${userName}.` : `${greeting()}.`;
     if (overdueN === 0 && todayN === 0) {
       sub.textContent = "Nothing due today — you're all clear.";
     } else {
@@ -6053,6 +6054,7 @@ function init() {
       settings = { ...settings, ...(state.settings || {}) };
       sortMode = settings.default_sort || "Priority";
       try { dataPaths = await invoke("get_data_paths", {}); } catch (_) {}
+      try { userName = (await invoke("get_user_name", {})) || ""; } catch (_) { userName = ""; }
       try { templates = await invoke("get_templates", {}); } catch (_) { templates = []; }
       try { savedViews = await invoke("get_views", {}); } catch (_) { savedViews = []; }
     } catch (e) {
