@@ -189,6 +189,29 @@ function showToast(msg) {
   if (toastTimer) clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { el.hidden = true; }, 3000);
 }
+// The same toast with an Undo button, shown after a delete or a
+// complete: one click takes the action back (the same undo as
+// Ctrl+Z, through the undo stack). It stays longer than a plain
+// toast — long enough to notice and reach for. The message and the
+// button are built as DOM nodes, never innerHTML, so a task title
+// in the message cannot inject markup.
+function showUndoToast(msg) {
+  const el = $("toast");
+  if (!el) return;
+  el.textContent = "";
+  const text = document.createElement("span");
+  text.textContent = msg;
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "toast-undo";
+  btn.textContent = "Undo";
+  btn.addEventListener("click", () => { el.hidden = true; undo(); });
+  el.appendChild(text);
+  el.appendChild(btn);
+  el.hidden = false;
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.hidden = true; }, 6000);
+}
 // One tag, cleaned up the same way the Rust backend does it: trim,
 // lowercase, drop a leading '#', keep only letters, digits, '-' and
 // '_', at most 30 characters. Returns "" for a tag with nothing left.
@@ -350,9 +373,30 @@ function taskStatus(t) {
 // back so nothing else about it is lost.
 async function setTaskStatus(index, done, doing) {
   if (!tasks[index]) return;
+  const wasDone = tasks[index].done;
+  const title = tasks[index].title;
+  // Completing (or uncompleting) from the board gets the same Undo
+  // toast as ticking the checkbox. The whole list is snapshotted
+  // (like a bulk action) because this path goes through update_task,
+  // not toggle_task: undo must restore the exact previous state,
+  // never re-toggle and risk touching a pending occurrence.
+  const before = done !== wasDone ? JSON.parse(JSON.stringify(tasks)) : null;
   const task = { ...tasks[index], done, doing };
-  try { tasks = await invoke("update_task", { index, task }); render(); }
-  catch (e) { alert(String(e)); }
+  try {
+    tasks = await invoke("update_task", { index, task });
+    if (before) {
+      pushUndo({
+        kind: "bulk",
+        before,
+        after: JSON.parse(JSON.stringify(tasks)),
+        label: done ? `complete "${title}"` : `uncomplete "${title}"`,
+      });
+    }
+    render();
+    if (before) {
+      showUndoToast(done ? `Completed: "${title}"` : `Marked not done: "${title}"`);
+    }
+  } catch (e) { alert(String(e)); }
 }
 
 // Archive a done task: it leaves every list and lives in the Archive
@@ -446,6 +490,56 @@ async function redo() {
       render();
     } else {
       showToast("Could not redo — that task is gone.");
+    }
+  } catch (e) { alert(String(e)); }
+}
+
+// Tick a task done (or back to not done) with an Undo toast. Every
+// complete/uncomplete path goes through here — the card checkbox,
+// keyboard, habit check-off, Focus — so none of them can forget the
+// undo entry or the toast. Undoing a completion re-toggles through
+// the backend, which also takes back the next occurrence a
+// recurring task spawned, so the task is single again exactly as
+// before. `renderAfter` is false only for Focus, which closes
+// itself instead of re-rendering. Returns true on success.
+async function toggleTask(index, renderAfter = true) {
+  if (!tasks[index]) return false;
+  const wasDone = tasks[index].done;
+  const title = tasks[index].title;
+  pushUndo({ kind: "toggle", index, label: wasDone ? `uncomplete "${title}"` : `complete "${title}"` });
+  try {
+    tasks = await invoke("toggle_task", { index });
+    if (renderAfter) render();
+    showUndoToast(wasDone ? `Marked not done: "${title}"` : `Completed: "${title}"`);
+    return true;
+  } catch (e) {
+    // The toggle never happened: its undo entry must not stay.
+    undoStack.pop();
+    alert(String(e));
+    return false;
+  }
+}
+
+// Clear the completed list with an Undo toast. The whole list is
+// snapshotted around it (like a bulk action), so undo puts every
+// cleared task back in its exact place, subtasks and all.
+async function clearCompleted() {
+  const before = JSON.parse(JSON.stringify(tasks));
+  const cleared = tasks.filter((t) => t.done && !t.archived).length;
+  try {
+    tasks = await invoke("clear_completed", {});
+    if (cleared > 0) {
+      pushUndo({
+        kind: "bulk",
+        before,
+        after: JSON.parse(JSON.stringify(tasks)),
+        label: `clear ${cleared} completed task${cleared === 1 ? "" : "s"}`,
+      });
+    }
+    clearSelection();
+    render();
+    if (cleared > 0) {
+      showUndoToast(`Cleared ${cleared} completed task${cleared === 1 ? "" : "s"}.`);
     }
   } catch (e) { alert(String(e)); }
 }
@@ -633,8 +727,8 @@ async function bulkAction(action, value, label) {
       label: `${label} ${indices.length} task${indices.length === 1 ? "" : "s"}`,
     });
     clearSelection();
-    showToast(`${label} ${indices.length} task${indices.length === 1 ? "" : "s"}. Ctrl+Z to undo.`);
     render();
+    showUndoToast(`${label} ${indices.length} task${indices.length === 1 ? "" : "s"}.`);
   } catch (e) { alert(String(e)); }
 }
 
@@ -1379,10 +1473,7 @@ function renderHabitsView() {
       btn.className = "btn";
       btn.type = "button";
       btn.textContent = "Check off today";
-      btn.addEventListener("click", async () => {
-        try { tasks = await invoke("toggle_task", { index: open }); render(); }
-        catch (e) { alert(String(e)); }
-      });
+      btn.addEventListener("click", () => toggleTask(open));
       foot.appendChild(btn);
     } else if (next) {
       foot.textContent = `Starts ${fmtDay(next.due)} — nothing to check off yet.`;
@@ -1799,10 +1890,7 @@ function kbMove(delta) {
 
 async function kbToggle() {
   if (kbIndex === null || !tasks[kbIndex]) return;
-  const index = kbIndex;
-  pushUndo({ kind: "toggle", index, label: tasks[index].done ? `uncomplete "${tasks[index].title}"` : `complete "${tasks[index].title}"` });
-  try { tasks = await invoke("toggle_task", { index }); render(); }
-  catch (e) { alert(String(e)); }
+  await toggleTask(kbIndex);
 }
 
 async function kbSetPriority(priority) {
@@ -2416,8 +2504,7 @@ function renderCompleted() {
   btn.type = "button";
   btn.textContent = "Clear completed";
   btn.addEventListener("click", async () => {
-    try { tasks = await invoke("clear_completed", {}); clearSelection(); render(); }
-    catch (e) { alert(String(e)); }
+    await clearCompleted();
   });
   foot.appendChild(btn);
   box.appendChild(foot);
@@ -3087,9 +3174,7 @@ function taskCard(task, index, opts) {
       // task back and forth (or count the same task twice).
       if (check.disabled) return;
       check.disabled = true;
-      pushUndo({ kind: "toggle", index, label: task.done ? `uncomplete "${task.title}"` : `complete "${task.title}"` });
-      try { tasks = await invoke("toggle_task", { index }); render(); }
-      catch (e) { alert(String(e)); }
+      try { await toggleTask(index); }
       finally { check.disabled = false; }
     });
     card.appendChild(check);
@@ -3742,11 +3827,10 @@ function renderFocus() {
   doneBtn.type = "button";
   doneBtn.textContent = task.done ? "✓ Mark not done" : "✓ Mark done";
   doneBtn.addEventListener("click", async () => {
-    try {
-      tasks = await invoke("toggle_task", { index: focusIndex });
+    if (await toggleTask(focusIndex, false)) {
       pomo = null; // marking the focused task done stops and resets the timer
       closeFocus();
-    } catch (e) { alert(String(e)); }
+    }
   });
   box.appendChild(doneBtn);
   const next = nextUp(focusIndex);
@@ -4173,10 +4257,20 @@ function askDelete(index) {
 }
 async function doDelete(index) {
   if (!tasks[index]) return;
-  // A copy of the task, so Ctrl+Z can put it back where it was.
-  pushUndo({ kind: "delete", index, snapshot: JSON.parse(JSON.stringify(tasks[index])), label: `delete "${tasks[index].title}"` });
-  try { tasks = await invoke("delete_task", { index }); clearSelection(); render(); }
-  catch (e) { alert(String(e)); }
+  const title = tasks[index].title;
+  // A copy of the task, so undo can put it back where it was —
+  // same index, subtasks, attachments and all.
+  pushUndo({ kind: "delete", index, snapshot: JSON.parse(JSON.stringify(tasks[index])), label: `delete "${title}"` });
+  try {
+    tasks = await invoke("delete_task", { index });
+    clearSelection();
+    render();
+    showUndoToast(`Deleted: "${title}"`);
+  } catch (e) {
+    // The delete never happened: its undo entry must not stay.
+    undoStack.pop();
+    alert(String(e));
+  }
 }
 
 // ---------- Edit dialog ----------
@@ -5869,8 +5963,7 @@ function init() {
   // Search the Archive view (title or description).
   $("archive-search").addEventListener("input", debounce((e) => { archiveSearchText = e.target.value; render(); }, 120));
   $("btn-clear-completed").addEventListener("click", async () => {
-    try { tasks = await invoke("clear_completed", {}); clearSelection(); render(); }
-    catch (e) { alert(String(e)); }
+    await clearCompleted();
   });
   // Save the current filters as a view in the sidebar.
   $("btn-save-view").addEventListener("click", saveCurrentView);

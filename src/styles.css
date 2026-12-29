@@ -807,7 +807,16 @@ dialog::backdrop { background: rgba(23, 26, 33, 0.45); }
   background: var(--ink); color: var(--paper); font-size: 13.5px;
   padding: 9px 16px; border-radius: 999px; box-shadow: var(--shadow);
   z-index: 80; white-space: nowrap;
+  display: flex; align-items: center; gap: 14px;
+  max-width: calc(100vw - 32px);
 }
+.toast > span { overflow: hidden; text-overflow: ellipsis; }
+.toast-undo {
+  flex: none; border: 0; background: transparent; cursor: pointer;
+  color: var(--accent); font: inherit; font-weight: 700;
+  padding: 2px 4px; border-radius: 6px;
+}
+.toast-undo:hover { text-decoration: underline; }
 
 /* ---------- Snooze ---------- */
 .snooze-row { display: flex; gap: 6px; flex-wrap: wrap; }
