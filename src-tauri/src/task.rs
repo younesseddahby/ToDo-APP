@@ -1072,7 +1072,7 @@ pub fn save_templates(templates: &[Template]) {
             let _ = fs::create_dir_all(parent);
         }
         if let Ok(json) = serde_json::to_string_pretty(templates) {
-            let _ = fs::write(&path, json);
+            let _ = write_atomic(&path, &json);
         }
     }
 }
@@ -1150,7 +1150,7 @@ pub fn save_views(views: &[SavedView]) {
             let _ = fs::create_dir_all(parent);
         }
         if let Ok(json) = serde_json::to_string_pretty(views) {
-            let _ = fs::write(&path, json);
+            let _ = write_atomic(&path, &json);
         }
     }
 }
@@ -1412,6 +1412,16 @@ pub fn load_tasks() -> Vec<Task> {
     load_tasks_detailed().tasks
 }
 
+// Write a file atomically: write to a temp file beside it, then
+// rename over the target. A crash or power loss mid-write can
+// never leave a half-written (corrupt) tasks/settings file —
+// the old file stays intact until the new one is complete.
+pub fn write_atomic(path: &std::path::Path, contents: &str) -> std::io::Result<()> {
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, contents)?;
+    fs::rename(&tmp, path)
+}
+
 // Write the current task list to the JSON file.
 pub fn save_tasks(tasks: &[Task]) {
     if let Some(path) = tasks_path() {
@@ -1422,7 +1432,7 @@ pub fn save_tasks(tasks: &[Task]) {
         // If writing fails we just ignore it: the app keeps working,
         // the tasks just won't be saved this time.
         if let Ok(json) = serde_json::to_string_pretty(tasks) {
-            let _ = fs::write(&path, json);
+            let _ = write_atomic(&path, &json);
         }
     }
     // A backup costs nothing when one was already made today, and
@@ -1623,7 +1633,7 @@ pub fn save_settings(settings: &Settings) {
         if let Some(parent) = path.parent() {
             let _ = fs::create_dir_all(parent);
         }
-        let _ = fs::write(&path, settings.to_json());
+        let _ = write_atomic(&path, &settings.to_json());
     }
 }
 
@@ -3198,6 +3208,20 @@ mod tests {
         assert_eq!(seconds_today_since(start, end), 2700);
         // Ending before starting counts as nothing.
         assert_eq!(seconds_today_since(end, start), 0);
+    }
+
+#[test]
+    fn write_atomic_replaces_and_leaves_no_tmp() {
+        let dir = std::env::temp_dir().join("todo-app-test-atomic");
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("tasks.json");
+        write_atomic(&path, "[1]").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "[1]");
+        write_atomic(&path, "[2]").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "[2]");
+        assert!(!dir.join("tasks.json.tmp").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

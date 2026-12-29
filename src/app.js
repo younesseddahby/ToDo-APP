@@ -662,6 +662,13 @@ async function toggleTimer(index) {
 
 // Running timer buttons tick every second without a full render, and
 // the sidebar's "tracked today" line ticks with them.
+// Debounce: run fn only after typing pauses, so search does not
+// rebuild the whole page on every keystroke.
+function debounce(fn, ms) {
+  let t = null;
+  return (...args) => { clearTimeout(t); t = setTimeout(() => fn(...args), ms); };
+}
+
 function updateLiveTimers() {
   document.querySelectorAll(".timer-btn[data-running='1']").forEach((btn) => {
     const task = tasks[Number(btn.dataset.timerIndex)];
@@ -669,7 +676,10 @@ function updateLiveTimers() {
     btn.textContent = timerLabel(task);
   });
   const line = $("tracked-today-line");
-  if (line) line.textContent = "Tracked today: " + fmtSeconds(trackedTodaySeconds());
+  if (line) {
+    const text = "Tracked today: " + fmtSeconds(trackedTodaySeconds());
+    if (line.textContent !== text) line.textContent = text;
+  }
 }
 
 // ---------- Snooze ----------
@@ -5824,7 +5834,7 @@ function init() {
       render();
     });
   });
-  $("search").addEventListener("input", (e) => { searchText = e.target.value; render(); });
+  $("search").addEventListener("input", debounce((e) => { searchText = e.target.value; render(); }, 120));
   // Quick search palette: typing filters, arrows move, Enter opens.
   $("btn-quick-search").addEventListener("click", openPalette);
   $("palette-input").addEventListener("input", () => { paletteSelected = 0; renderPaletteResults(); });
@@ -5857,7 +5867,7 @@ function init() {
   // Clear the tag filter (the ✕ in the bar above the task list).
   $("tag-filter-clear").addEventListener("click", () => { tagFilter = null; render(); });
   // Search the Archive view (title or description).
-  $("archive-search").addEventListener("input", (e) => { archiveSearchText = e.target.value; render(); });
+  $("archive-search").addEventListener("input", debounce((e) => { archiveSearchText = e.target.value; render(); }, 120));
   $("btn-clear-completed").addEventListener("click", async () => {
     try { tasks = await invoke("clear_completed", {}); clearSelection(); render(); }
     catch (e) { alert(String(e)); }
