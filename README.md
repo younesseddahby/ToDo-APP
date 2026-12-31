@@ -289,4 +289,4 @@ The launcher runs the binary from `~/.local/bin/todo-app`, so it works whatever 
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+GPL-3.0-or-later — see [LICENSE](LICENSE).
